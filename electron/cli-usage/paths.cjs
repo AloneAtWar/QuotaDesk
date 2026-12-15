@@ -91,17 +91,24 @@ const detectCopilotRoots = () => {
   return [buildRoot(path.join(homeDir(), '.copilot'), '~/.copilot'), ...wslRootsFor('.copilot', '~/.copilot')];
 };
 
-// OpenCode:OPENCODE_DATA_DIR(可多根)> XDG_DATA_HOME > ~/.local/share;
-// Windows 安装同样落在 ~/.local/share(opencode 自带 xdg 风格布局)
-const detectOpencodeRoots = () => {
-  const override = envValue('OPENCODE_DATA_DIR');
-  if (override) return splitCommaDirs(override).map((item) => buildRoot(item, '$OPENCODE_DATA_DIR'));
+// XDG 数据目录发现:<overrideEnv>(可逗号分隔多根)> XDG_DATA_HOME > ~/.local/share
+const detectXdgDataRoots = (overrideEnv, folderName) => {
+  const override = envValue(overrideEnv);
+  if (override) return splitCommaDirs(override).map((item) => buildRoot(item, `$${overrideEnv}`));
   const xdg = envValue('XDG_DATA_HOME');
   const dataHome = xdg && path.isAbsolute(xdg) ? xdg : path.join(homeDir(), '.local', 'share');
-  const roots = [buildRoot(path.join(dataHome, 'opencode'), '~/.local/share/opencode')];
-  if (!xdg) roots.push(...wslRootsFor('.local/share/opencode', '~/.local/share/opencode'));
+  const label = `~/.local/share/${folderName}`;
+  const roots = [buildRoot(path.join(dataHome, folderName), label)];
+  if (!xdg) roots.push(...wslRootsFor(`.local/share/${folderName}`, label));
   return roots;
 };
+
+// OpenCode:OPENCODE_DATA_DIR(可多根)> XDG_DATA_HOME > ~/.local/share;
+// Windows 安装同样落在 ~/.local/share(opencode 自带 xdg 风格布局)
+const detectOpencodeRoots = () => detectXdgDataRoots('OPENCODE_DATA_DIR', 'opencode');
+
+// MiMo Code:MIMOCODE_DATA_DIR(可多根)> XDG_DATA_HOME > ~/.local/share
+const detectMimocodeRoots = () => detectXdgDataRoots('MIMOCODE_DATA_DIR', 'mimocode');
 
 // Hermes CLI 数据在 ~/.hermes;Windows 桌面版(hermes-desktop)同布局落在
 // %LOCALAPPDATA%\hermes,两目录可并存,桌面版目录存在时追加为第二根目录
@@ -181,18 +188,79 @@ const detectCherrystudioRoots = () => {
   return roots;
 };
 
-// Antigravity:ANTIGRAVITY_HOME 覆盖(逗号可多根)> Hub 的 ~/.gemini/antigravity 与
-// CLI(agy) 的 ~/.gemini/antigravity-cli,两者 brain/<uuid>/.system_generated/logs
-// 下是同一套会话转录;conversations/*.db 为二进制 protobuf 不解析
+// Orca 启动 Antigravity 时会把每个工作区/运行时的 appDataDir 隔离到
+// <orcaUserData>/agy-sessions/<hash>/,内部与 ~/.gemini/antigravity 同构
+const orcaAgyParents = () => {
+  const candidates = [];
+  if (process.platform === 'win32') {
+    const roaming = envValue('APPDATA');
+    if (roaming) candidates.push({ dir: path.join(roaming, 'orca', 'agy-sessions'), labelPrefix: '%APPDATA%/orca/agy-sessions' });
+  } else if (process.platform === 'darwin') {
+    candidates.push({
+      dir: path.join(homeDir(), 'Library', 'Application Support', 'orca', 'agy-sessions'),
+      labelPrefix: '~/Library/Application Support/orca/agy-sessions',
+    });
+  } else {
+    const xdgConfig = envValue('XDG_CONFIG_HOME');
+    const configHome = xdgConfig && path.isAbsolute(xdgConfig) ? xdgConfig : path.join(homeDir(), '.config');
+    candidates.push({ dir: path.join(configHome, 'orca', 'agy-sessions'), labelPrefix: '~/.config/orca/agy-sessions' });
+  }
+  if (wsl.isWslEnabled()) {
+    for (const home of wsl.listWslHomes()) {
+      candidates.push({
+        dir: path.join(home.homePath, '.config', 'orca', 'agy-sessions'),
+        labelPrefix: `WSL:${home.distro}/${home.user} ~/.config/orca/agy-sessions`,
+        isWsl: true,
+      });
+    }
+  }
+  return candidates;
+};
+
+const collectOrcaAntigravityRoots = () => {
+  const roots = [];
+  const seen = new Set();
+  for (const parent of orcaAgyParents()) {
+    let entries;
+    try { entries = fs.readdirSync(parent.dir, { withFileTypes: true }); }
+    catch { continue; }
+    entries.sort((left, right) => left.name.localeCompare(right.name));
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const rootPath = path.join(parent.dir, entry.name);
+      // 跳过尚无 brain/ 的空配置槽,避免未开会话的目录把 scan_roots 登记成 missing
+      if (!isDirectory(path.join(rootPath, 'brain'))) continue;
+      const key = normalizeForId(rootPath);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      roots.push({
+        ...buildRoot(rootPath, `${parent.labelPrefix}/${entry.name}`),
+        ...(parent.isWsl ? { isWsl: true } : {}),
+      });
+    }
+  }
+  return roots;
+};
+
+// Antigravity:ANTIGRAVITY_HOME 覆盖(逗号可多根)> Hub 的 ~/.gemini/antigravity、
+// CLI(agy) 的 ~/.gemini/antigravity-cli 以及 Orca 隔离会话目录 agy-sessions/*;
+// 全部根目录的 brain/<uuid>/.system_generated/logs 下是同一套会话转录
 const detectAntigravityRoots = () => {
   const override = envValue('ANTIGRAVITY_HOME');
   if (override) return splitCommaDirs(override).map((item) => buildRoot(item, '$ANTIGRAVITY_HOME'));
-  return [
+  const candidates = [
     buildRoot(path.join(homeDir(), '.gemini', 'antigravity'), '~/.gemini/antigravity'),
     buildRoot(path.join(homeDir(), '.gemini', 'antigravity-cli'), '~/.gemini/antigravity-cli'),
     ...wslRootsFor('.gemini/antigravity', '~/.gemini/antigravity'),
     ...wslRootsFor('.gemini/antigravity-cli', '~/.gemini/antigravity-cli'),
+    ...collectOrcaAntigravityRoots(),
   ];
+  const seen = new Set();
+  return candidates.filter((root) => {
+    if (seen.has(root.rootId)) return false;
+    seen.add(root.rootId);
+    return true;
+  });
 };
 
 module.exports = {
@@ -207,6 +275,7 @@ module.exports = {
   detectCodexRoots,
   detectCopilotRoots,
   detectOpencodeRoots,
+  detectMimocodeRoots,
   detectHermesRoots,
   detectOpenclawRoots,
   detectGeminiRoots,

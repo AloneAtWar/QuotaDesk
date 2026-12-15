@@ -1,5 +1,5 @@
-// Antigravity 适配器:Hub(~/.gemini/antigravity)与 CLI(~/.gemini/antigravity-cli)
-// 两个根目录下 brain/<会话uuid>/.system_generated/logs/ 的 PLANNER_RESPONSE 行——
+// Antigravity 适配器:Hub(~/.gemini/antigravity)、CLI(~/.gemini/antigravity-cli)
+// 与 Orca 隔离会话目录(agy-sessions/*)下 brain/<会话uuid>/.system_generated/logs/ 的 PLANNER_RESPONSE 行——
 // 扁平 input_tokens/cache_read_tokens/output_tokens,三者互斥(in 是未命中缓存的
 // 新输入,cr 常远大于 in,已验证)。live transcript.jsonl 与 transcript_full.jsonl
 // 内容一致,优先 _full、缺失退回 live;chunks/ 是分片副本一律跳过防双计。行内
@@ -56,7 +56,7 @@ const adapter = {
   displayName: 'Antigravity',
   iconKey: 'antigravity',
   colorToken: 'sky',
-  defaultRootLabels: ['~/.gemini/antigravity', '~/.gemini/antigravity-cli'],
+  defaultRootLabels: ['~/.gemini/antigravity', '~/.gemini/antigravity-cli', '%APPDATA%/orca/agy-sessions/*'],
 
   detect: detectAntigravityRoots,
 

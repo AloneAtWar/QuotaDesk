@@ -14,6 +14,7 @@ const geminiAdapter = require('../electron/cli-usage/adapters/gemini.cjs');
 const openclawAdapter = require('../electron/cli-usage/adapters/openclaw.cjs');
 const hermesAdapter = require('../electron/cli-usage/adapters/hermes.cjs');
 const opencodeAdapter = require('../electron/cli-usage/adapters/opencode.cjs');
+const mimocodeAdapter = require('../electron/cli-usage/adapters/mimocode.cjs');
 const copilotAdapter = require('../electron/cli-usage/adapters/copilot.cjs');
 const wsl = require('../electron/cli-usage/wsl.cjs');
 
@@ -399,6 +400,106 @@ test('opencode v2:无 tokens 的出错行不中断扫描,后续行照常收录',
   assert.equal(byModel(events, 'm2').length, 1); // 出错行之后的行不被吞
   assert.equal(byModel(events, 'm2')[0].inputTokens, 200);
   store.close();
+});
+
+// ---- MiMo Code ------------------------------------------------------------
+
+const buildMimocodeDb = (dir) => {
+  fs.mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(path.join(dir, 'mimocode.db'));
+  db.exec('CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, time_created INTEGER, time_updated INTEGER);');
+  db.exec('CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);');
+  db.exec('CREATE TABLE external_import (source TEXT, source_key TEXT, session_id TEXT, source_path TEXT, source_mtime INTEGER, time_imported INTEGER, message_ids TEXT);');
+  db.exec('CREATE TABLE claude_import (source_uuid TEXT, session_id TEXT, source_path TEXT, source_mtime INTEGER, time_imported INTEGER, message_ids TEXT);');
+
+  const nowMs = Date.now();
+  db.prepare("INSERT INTO session (id, directory, time_created, time_updated) VALUES ('ses_native', 'D:\\\\proj\\\\mimo-app', ?, ?)").run(nowMs - 5000, nowMs);
+  db.prepare("INSERT INTO session (id, directory, time_created, time_updated) VALUES ('ses_imported', 'D:\\\\proj\\\\cc-app', ?, ?)").run(nowMs - 10000, nowMs);
+
+  const insertMsg = db.prepare('INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?)');
+  insertMsg.run('msg_mimo_1', 'ses_native', nowMs - 4000, nowMs - 3900, JSON.stringify({
+    role: 'assistant', modelID: 'mimo-v2.6-flash', providerID: 'xiaomi',
+    tokens: { total: 44717, input: 26198, output: 2135, reasoning: 0, cache: { read: 16384, write: 0 } },
+    time: { created: nowMs - 4000 },
+  }));
+  // 带 xiaomi/ 前缀的写法应归一并与 mimo-v2.6-flash 合并
+  insertMsg.run('msg_mimo_2', 'ses_native', nowMs - 3000, nowMs - 2900, JSON.stringify({
+    role: 'assistant', modelID: 'xiaomi/mimo-v2.6-flash', providerID: 'magpie',
+    tokens: { input: 100, output: 20, cache: { read: 300, write: 10 } },
+    time: { created: nowMs - 3000 },
+  }));
+  // 全零/合成消息与缺 tokens 行跳过且不中断扫描
+  insertMsg.run('msg_zero', 'ses_native', nowMs - 2500, nowMs - 2500, JSON.stringify({
+    role: 'assistant', modelID: '<synthetic>', providerID: 'anthropic',
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: nowMs - 2500 },
+  }));
+  // 从 Claude Code 导入的历史消息应跳过避免与 claude 渠道双计,但在该会话续聊的新消息仍统计
+  insertMsg.run('msg_imp_ext', 'ses_imported', nowMs - 9000, nowMs - 9000, JSON.stringify({
+    role: 'assistant', modelID: 'claude-opus-5-5', providerID: 'anthropic',
+    tokens: { input: 5000, output: 500, cache: { read: 90000, write: 0 } },
+    time: { created: nowMs - 9000 },
+  }));
+  insertMsg.run('msg_imp_cc', 'ses_imported', nowMs - 8000, nowMs - 8000, JSON.stringify({
+    role: 'assistant', modelID: 'deepseek-flash', providerID: 'anthropic',
+    tokens: { input: 2000, output: 200, cache: { read: 0, write: 0 } },
+    time: { created: nowMs - 8000 },
+  }));
+  insertMsg.run('msg_resumed_mimo', 'ses_imported', nowMs - 1000, nowMs - 900, JSON.stringify({
+    role: 'assistant', modelID: 'mimo-v2.6-flash', providerID: 'xiaomi',
+    tokens: { total: 550, input: 500, output: 50, cache: { read: 0, write: 0 } },
+    time: { created: nowMs - 1000 },
+  }));
+  db.prepare("INSERT INTO external_import (source, source_key, session_id, message_ids) VALUES ('cc', 'k1', 'ses_imported', ?)")
+    .run(JSON.stringify(['msg_imp_ext']));
+  db.prepare("INSERT INTO claude_import (source_uuid, session_id, message_ids) VALUES ('u1', 'ses_imported', ?)")
+    .run(JSON.stringify(['msg_imp_cc']));
+  db.close();
+};
+
+test('mimocode mimocode.db 解析:跳过 external/claude 导入防双计,续聊消息与 xiaomi/ 前缀正常合并', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-mimocode-'));
+  const xdgDataHome = path.join(tempRoot, 'xdg-share');
+  const dbDir = path.join(xdgDataHome, 'mimocode');
+  buildMimocodeDb(dbDir);
+
+  const { store } = createStore();
+  try {
+    const events = await withEnv(
+      { MIMOCODE_DATA_DIR: undefined, XDG_DATA_HOME: xdgDataHome },
+      () => scanAgent(mimocodeAdapter, store, { upsert: true }),
+    );
+    assert.equal(events.length, 3);
+    assert.ok(!events.some((event) => event.model === 'claude-opus-5-5' || event.model === 'deepseek-flash'), '导入的外部消息不应被重复统计');
+    const first = events.find((event) => event.eventKey.endsWith('msg_mimo_1'));
+    assert.equal(first.totalTokens, 44717);
+    assert.equal(first.projectLabel, 'mimo-app');
+    const resumed = events.find((event) => event.eventKey.endsWith('msg_resumed_mimo'));
+    assert.equal(resumed.totalTokens, 550);
+    assert.equal(resumed.projectLabel, 'cc-app');
+
+    // 模型合并:xiaomi/mimo-v2.6-flash 与 mimo-v2.6-flash 归为同一行
+    const report = store.models({ agent: 'mimocode', mergeSameModels: false, scope: { kind: 'range', days: 7 }, timezone: 'UTC' });
+    assert.equal(report.models.length, 1);
+    assert.equal(report.models[0].modelKey, 'mimo-v2.6-flash');
+    assert.equal(report.models[0].totalTokens, 44717 + (100 + 20 + 300 + 10) + 550);
+
+    // MIMOCODE_DATA_DIR 覆盖及缺失/损坏库状态标记
+    const emptyDir = path.join(tempRoot, 'empty');
+    fs.mkdirSync(emptyDir, { recursive: true });
+    const statusesMissing = new Map();
+    await withEnv({ MIMOCODE_DATA_DIR: emptyDir }, () => scanAgent(mimocodeAdapter, store, { statuses: statusesMissing }));
+    assert.ok([...statusesMissing.values()].some((entry) => (entry?.status ?? entry) === 'missing'));
+
+    const badDir = path.join(tempRoot, 'bad');
+    fs.mkdirSync(badDir, { recursive: true });
+    fs.writeFileSync(path.join(badDir, 'mimocode.db'), 'not-a-sqlite-db');
+    const statusesBad = new Map();
+    await withEnv({ MIMOCODE_DATA_DIR: badDir }, () => scanAgent(mimocodeAdapter, store, { statuses: statusesBad }));
+    assert.ok([...statusesBad.values()].some((entry) => entry?.status === 'incompatible'));
+  } finally {
+    store.close();
+  }
 });
 
 // ---- Copilot --------------------------------------------------------------

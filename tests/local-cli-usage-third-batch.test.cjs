@@ -14,6 +14,7 @@ const workbuddyAdapter = require('../electron/cli-usage/adapters/workbuddy.cjs')
 const minimaxAdapter = require('../electron/cli-usage/adapters/minimax.cjs');
 const cherrystudioAdapter = require('../electron/cli-usage/adapters/cherrystudio.cjs');
 const antigravityAdapter = require('../electron/cli-usage/adapters/antigravity.cjs');
+const wsl = require('../electron/cli-usage/wsl.cjs');
 
 const withEnv = async (overrides, run) => {
   const backup = {};
@@ -444,4 +445,72 @@ test('antigravity 旧版无 model 行:从设置变更显示名推导并随切换
   assert.equal(events[1].model, 'gemini-4-hydrogen-xhigh');
   assert.equal(events[2].model, 'claude-opus-5');
   store.close();
+});
+
+const withWslHomes = async (homes, run) => {
+  const original = wsl.listWslHomes;
+  wsl.listWslHomes = () => homes;
+  try { return await run(); } finally { wsl.listWslHomes = original; }
+};
+
+test('antigravity 自动发现 Orca 隔离会话目录(agy-sessions/*),跳过无 brain 目录且不泄露用户路径', async () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-agy-orca-'));
+  const fakeHome = path.join(tempRoot, 'home');
+  const fakeAppData = path.join(tempRoot, 'appdata');
+  const fakeConfig = path.join(tempRoot, 'xdg-config');
+  fs.mkdirSync(fakeHome, { recursive: true });
+  const orcaBase = process.platform === 'win32'
+    ? path.join(fakeAppData, 'orca', 'agy-sessions')
+    : process.platform === 'darwin'
+      ? path.join(fakeHome, 'Library', 'Application Support', 'orca', 'agy-sessions')
+      : path.join(fakeConfig, 'orca', 'agy-sessions');
+  const profileA = path.join(orcaBase, '95a5c825a2521c8a67da471dfbe7ec9a');
+  const profileEmpty = path.join(orcaBase, 'empty-without-brain');
+  fs.mkdirSync(profileEmpty, { recursive: true });
+  const lines = [
+    agLine({ step_index: 0, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-15T10:00:00Z', model: 'gemini-4-hydrogen-xhigh', input_tokens: 1200, cache_read_tokens: 8000, output_tokens: 150, content: 'ok' }),
+  ].join('');
+  writeAntigravityLogs(profileA, '0a97cd36-16bf-43c2-8335-23a74cafe458', { full: lines });
+
+  const wslHome = path.join(tempRoot, 'wsl-alice');
+  const wslOrcaProfile = path.join(wslHome, '.config', 'orca', 'agy-sessions', 'wslhash01');
+  writeAntigravityLogs(wslOrcaProfile, '11111111-1111-1111-1111-111111111111', {
+    live: agLine({ step_index: 0, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-15T11:00:00Z', model: 'gemini-4-neon-high', input_tokens: 300, cache_read_tokens: 0, output_tokens: 40, content: 'wsl' }),
+  });
+
+  const { store, dir: storeDir } = createStore();
+  try {
+    const envOverrides = {
+      ANTIGRAVITY_HOME: undefined,
+      APPDATA: fakeAppData,
+      XDG_CONFIG_HOME: fakeConfig,
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+    };
+    const roots = await withEnv(envOverrides, () => withWslHomes(
+      [{ distro: 'Ubuntu', user: 'alice', homePath: wslHome }],
+      () => antigravityAdapter.detect(),
+    ));
+    const orcaRoot = roots.find((root) => root.rootLabel.includes('agy-sessions/95a5c825a2521c8a67da471dfbe7ec9a'));
+    assert.ok(orcaRoot, '应发现带 brain 的 Orca agy-sessions 目录');
+    assert.ok(!orcaRoot.rootLabel.includes(tempRoot), 'rootLabel 不应含本机绝对路径');
+    assert.ok(!roots.some((root) => root.rootLabel.includes('empty-without-brain')), '无 brain 的空槽位应跳过');
+    const wslOrcaRoot = roots.find((root) => root.rootLabel === 'WSL:Ubuntu/alice ~/.config/orca/agy-sessions/wslhash01');
+    assert.ok(wslOrcaRoot?.isWsl, 'WSL 下的 Orca 目录应带 isWsl 标记');
+
+    const events = await withEnv(envOverrides, () => withWslHomes(
+      [{ distro: 'Ubuntu', user: 'alice', homePath: wslHome }],
+      () => scanAgent(antigravityAdapter, store, { upsert: true }),
+    ));
+    assert.equal(events.length, 2);
+    assert.equal(store.totalTokensAll('antigravity'), 1200 + 8000 + 150 + 300 + 40);
+    const dbDump = fs.readFileSync(path.join(storeDir, 'cli-usage.sqlite'), 'utf8');
+    assert.ok(!dbDump.includes(tempRoot), '入库内容不应包含绝对路径');
+
+    // env 覆盖分支依然严格只扫 $ANTIGRAVITY_HOME
+    const overridden = await withEnv({ ...envOverrides, ANTIGRAVITY_HOME: profileA }, () => antigravityAdapter.detect());
+    assert.deepEqual(overridden.map((root) => root.rootLabel), ['$ANTIGRAVITY_HOME']);
+  } finally {
+    store.close();
+  }
 });

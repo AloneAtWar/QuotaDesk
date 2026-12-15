@@ -14,6 +14,7 @@ const adapters = {
   gemini: require('./adapters/gemini.cjs'),
   grok: require('./adapters/grok.cjs'),
   opencode: require('./adapters/opencode.cjs'),
+  mimocode: require('./adapters/mimocode.cjs'),
   openclaw: require('./adapters/openclaw.cjs'),
   hermes: require('./adapters/hermes.cjs'),
   dsh: require('./adapters/dsh.cjs'),

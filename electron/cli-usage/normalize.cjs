@@ -11,6 +11,7 @@ const MODEL_PREFIX_RULES = [
   /^anthropic\//i,
   /^openai\//i,
   /^zai\//i,
+  /^xiaomi\//i,
 ];
 
 // canonicalModelKey:Unicode NFKC、去首尾空格、折叠连续空格、英文小写归一、

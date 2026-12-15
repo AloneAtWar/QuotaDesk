@@ -15,6 +15,7 @@ test('canonicalModelKey 保守归一:NFKC、空格折叠、大小写、平台前
   assert.equal(canonicalModelKey('kimi-code/kimi-for-coding'), 'kimi-for-coding');
   assert.equal(canonicalModelKey('Kimi-Code/Kimi-For-Coding'), 'kimi-for-coding');
   assert.equal(canonicalModelKey('anthropic/claude-sonnet-4-5'), 'claude-sonnet-4-5');
+  assert.equal(canonicalModelKey('xiaomi/mimo-v2.6-flash'), 'mimo-v2.6-flash');
   assert.equal(canonicalModelKey(null), null);
   assert.equal(canonicalModelKey('   '), null);
   assert.equal(canonicalModelKey(''), null);
@@ -27,6 +28,7 @@ test('canonicalModelKey 不把不同版本强行归并', () => {
 
 test('modelDisplayName 去掉平台前缀,未知模型兜底', () => {
   assert.equal(modelDisplayName('kimi-code/kimi-for-coding'), 'kimi-for-coding');
+  assert.equal(modelDisplayName('xiaomi/mimo-v2.6-flash'), 'mimo-v2.6-flash');
   assert.equal(modelDisplayName(null), '未知模型');
   assert.equal(modelDisplayName('GLM-5.3'), 'GLM-5.3');
 });

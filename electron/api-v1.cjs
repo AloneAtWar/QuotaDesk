@@ -19,7 +19,7 @@ const PROVIDER_USAGE_PROVIDERS = ['deepseek', 'zai', 'codex', 'minimax'];
 const TYPICAL_PROVIDER = {
   zcode: 'zai', kimi: 'kimi-subscription', claude: 'claude', codex: 'codex',
   copilot: 'copilot', gemini: 'gemini', grok: 'grok', opencode: null,
-  openclaw: null, hermes: null, dsh: 'deepseek',
+  mimocode: 'mimo', openclaw: null, hermes: null, dsh: 'deepseek',
   pi: null, workbuddy: null, minimax: 'minimax', cherrystudio: null, antigravity: 'gemini',
 };
 
