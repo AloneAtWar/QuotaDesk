@@ -2,6 +2,16 @@
 
 Quota Desk 的版本更新记录。
 
+## [1.0.1] - 2026-12-15
+
+### 新增
+
+- 本机 CLI 用量新增 **MiMo Code** 渠道：读取 `~/.local/share/mimocode/mimocode.db`（支持 `MIMOCODE_DATA_DIR` / `XDG_DATA_HOME` 与 WSL 发现），提取消息级 Token 与项目目录；自动跳过 `external_import` / `claude_import` 导入的历史消息 ID，防止与 `claude` 渠道双计（续聊新消息照常统计），并剥离 `xiaomi/` 模型前缀使 `xiaomi/mimo-v2.6-flash` 与 `mimo-v2.6-flash` 正常合并并匹配 Xiaomi MiMo 默认规则。
+
+### 修复
+
+- 修复通过 **Orca** 使用 Antigravity（`agy`）时本机用量漏统计的问题：Orca 会把每个工作区/运行时的 `agy` 数据隔离到 `%APPDATA%/orca/agy-sessions/<hash>/`（macOS / Linux / WSL 分别为 `~/Library/Application Support/orca/agy-sessions/`、`~/.config/orca/agy-sessions/`），未设 `ANTIGRAVITY_HOME` 时除 `~/.gemini/antigravity` 与 `~/.gemini/antigravity-cli` 外现自动发现全部含 `brain/` 的 Orca 会话目录；已入库或损坏的 OpenCode/MiMo Code SQLite 库也会在打开探针时准确标为不兼容而不再抛错中断扫描。
+
 ## [1.0.0] - 2026-12-12
 
 ### 新增
