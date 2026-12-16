@@ -1,3 +1,66 @@
+// Claude Code 独立登录的 BROWSER 拦截早退钩子（对齐 Magpie TookOpenedURL）：
+// Windows 上 Claude Code 不经 shell 直接 spawn BROWSER，无法用 .sh/.cmd 脚本拦截。
+// 打包版将 BROWSER 指向 QuotaDesk.exe 并通过 QD_OPENED_URL_FILE 传入临时文件路径：
+// 子进程启动后在加载 Electron / 抢单实例锁之前校验路径与授权链接，原子写入并立刻退出，无闪烁、无副作用。
+const isValidClaudeAuthorizeHookUrl = (raw) => {
+  const text = String(raw || '').trim();
+  if (!text || /[\s\r\n\0]/.test(text)) return false;
+  try {
+    const parsed = new URL(text);
+    const host = parsed.hostname.toLowerCase();
+    return parsed.protocol === 'https:'
+      && !parsed.port && !parsed.username && !parsed.password
+      && (host === 'claude.ai' || host === 'claude.com')
+      && (parsed.pathname === '/oauth/authorize' || parsed.pathname === '/cai/oauth/authorize');
+  } catch { return false; }
+};
+
+const handleOpenedUrlHook = ({
+  env = process.env,
+  argv = process.argv,
+  tmpdir = require('node:os').tmpdir(),
+  fsMod = require('node:fs'),
+  pathMod = require('node:path'),
+} = {}) => {
+  const rawTarget = env?.QD_OPENED_URL_FILE;
+  if (!rawTarget) return false;
+  const expectedRoot = pathMod.resolve(tmpdir, 'quota-desk-claude-login');
+  const resolvedTarget = pathMod.resolve(String(rawTarget));
+  const rel = pathMod.relative(expectedRoot, resolvedTarget);
+  if (!rel || rel.startsWith('..') || pathMod.isAbsolute(rel)) return false;
+  const parts = rel.split(pathMod.sep).filter(Boolean);
+  if (parts.length !== 2 || parts[1] !== '.opened-url') return false;
+  try {
+    const rootStat = fsMod.lstatSync(expectedRoot);
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return false;
+    const parentStat = fsMod.lstatSync(pathMod.dirname(resolvedTarget));
+    if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) return false;
+    try {
+      const targetStat = fsMod.lstatSync(resolvedTarget);
+      if (targetStat.isSymbolicLink() || !targetStat.isFile()) return false;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') return false;
+    }
+  } catch {
+    return false;
+  }
+  const openedUrl = (argv || []).slice(1).find((arg) => isValidClaudeAuthorizeHookUrl(arg));
+  if (openedUrl) {
+    const tmpFile = `${resolvedTarget}.tmp.${process.pid}.${Date.now()}`;
+    try {
+      fsMod.writeFileSync(tmpFile, String(openedUrl).trim(), { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      fsMod.renameSync(tmpFile, resolvedTarget);
+    } catch {
+      try { fsMod.unlinkSync(tmpFile); } catch {}
+    }
+  }
+  return true;
+};
+
+if (process.env.QD_OPENED_URL_FILE && handleOpenedUrlHook()) {
+  process.exit(0);
+}
+
 const { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, screen, session, shell, Tray } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -16,10 +79,16 @@ const { mergeMainOwnedUsageConnections } = require('./provider-usage-state.cjs')
 const { createCliUsageService } = require('./cli-usage/index.cjs');
 const { UsageSyncService } = require('./usage-sync/index.cjs');
 const { buildExportPackage, validateExportPackage, mergeImportPackage } = require('./import-export.cjs');
-const { CLI_KINDS, SNAPSHOT_KEY, readLiveAuth, cliIdentity, resolveCliAuth, authVersionMatches, writeLiveIfCurrent, fetchWithCliAuth, refreshTokenOf, claudeProfileOf, claudeProfileMatches, CLAUDE_PROFILE_KEY, COPILOT_CLIENT_ID, COPILOT_DEVICE_CODE_URL, COPILOT_TOKEN_URL, COPILOT_SCOPE, configureCooldownPersistence, clearCooldownForAuth, __antigravity: agyAuthHelpers } = require('./cli-auth.cjs');
+const { CLI_KINDS, SNAPSHOT_KEY, readLiveAuth, cliIdentity, resolveCliAuth, authVersionMatches, writeLiveIfCurrent, fetchWithCliAuth, refreshTokenOf, claudeProfileOf, claudeProfileMatches, isClaudeIsolatedAuth, claudeRefreshExpiryMs, CLAUDE_PROFILE_KEY, COPILOT_CLIENT_ID, COPILOT_DEVICE_CODE_URL, COPILOT_TOKEN_URL, COPILOT_SCOPE, configureCooldownPersistence, clearCooldownForAuth, __antigravity: agyAuthHelpers } = require('./cli-auth.cjs');
 const { startAntigravityCliLogin, sweepStaleUsageHomes, clearAntigravitySignInHold, proxyConfigFromElectronResolved } = require('./antigravity-cli.cjs');
+const { startCodexBrowserLogin, startCodexDeviceLogin } = require('./codex-login.cjs');
+const { startClaudeCliLogin, sweepStaleClaudeLoginDirs } = require('./claude-cli-login.cjs');
 // Antigravity 独立登录（agy acp --login）会话：key → { url, finish, cancel, auth?, display?, fingerprint?, createdAt }
 const antigravityPendingLogins = new Map();
+// Codex 独立登录（浏览器 PKCE / 设备码）会话：key → { mode, url?, verificationUri?, userCode?, poll, submitCallback?, getAuth, cancel, cancelSync, auth?, createdAt }
+const codexPendingLogins = new Map();
+// Claude Code 独立登录（隔离 CLAUDE_CONFIG_DIR + claude auth login --claudeai）会话
+const claudePendingLogins = new Map();
 const { nextResetAlignedAt, dueResetAlignedAccounts } = require('./reset-aligned.cjs');
 const {
   fetchDeepSeekUsage,
@@ -455,7 +524,8 @@ const persistCliAuthUpdate = (accountId, { kind, next, previous, source }) => {
       const raw = stored.variables?.[SNAPSHOT_KEY];
       let current = null;
       try { current = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch {}
-      if (current && claudeProfileMatches(claudeProfileOf(current), claudeProfileOf(next))
+      if (current && !isClaudeIsolatedAuth(current)
+        && claudeProfileMatches(claudeProfileOf(current), claudeProfileOf(next))
         && authVersionMatches(kind, current, previous)
         && !authVersionMatches(kind, current, next)) {
         store.saveCredential(accountId, '', { [SNAPSHOT_KEY]: JSON.stringify(next) });
@@ -490,7 +560,8 @@ const cliIdentityPatch = (account, kind, secrets) => {
       && !authVersionMatches('claude', current, resolved.auth)) {
       store.saveCredential(account.id, '', { [SNAPSHOT_KEY]: JSON.stringify(resolved.auth) });
     }
-  } else if (kind === 'claude' && resolved.source === 'snapshot' && !claudeProfileOf(resolved.auth)) {
+  } else if (kind === 'claude' && resolved.source === 'snapshot' && !claudeProfileOf(resolved.auth)
+    && !(typeof isClaudeIsolatedAuth === 'function' && isClaudeIsolatedAuth(resolved.auth))) {
     // 旧快照升级：无身份 Profile 的 Claude 快照，若 refresh token 与本机 live 完全一致
     //（同一登录会话的铁证），就地补录 oauthAccount 身份——后续去重 / 「本机激活」比对 /
     // 跟随逻辑即可用上稳定指纹，无需用户手动重新导入。
@@ -503,11 +574,21 @@ const cliIdentityPatch = (account, kind, secrets) => {
       identity = cliIdentity('claude', upgraded) || identity;
     }
   }
+  let claudeExtra = {};
+  if (kind === 'claude') {
+    const isolated = typeof isClaudeIsolatedAuth === 'function' ? isClaudeIsolatedAuth(resolved.auth) : false;
+    const expiryMs = typeof claudeRefreshExpiryMs === 'function' ? claudeRefreshExpiryMs(resolved.auth) : null;
+    claudeExtra = {
+      cliAuthIsolated: isolated,
+      cliAuthExpiresAt: expiryMs ? new Date(expiryMs).toISOString() : null,
+    };
+  }
   return {
     // 跟随 live 的快照账号仍标记为 snapshot：导入去重 / 升级逻辑按「有无快照」语义判断
     cliAuthSource: (resolved.source === 'live' && account.cliAuthSource === 'snapshot') ? 'snapshot' : resolved.source,
     cliFingerprint: identity.fingerprint,
     identity: (account.identityLocked || (resolved.source === 'snapshot' && account.identity)) ? account.identity : (identity.display || account.identity || ''),
+    ...claudeExtra,
   };
 };
 
@@ -539,13 +620,13 @@ function applyProxySetting() {
     .catch((error) => console.error('[Quota Desk] 应用代理设置失败', error.message));
 }
 
-// 为 agy CLI 子进程解析最终代理：manual/direct 原样透传；system 模式借 Electron 的
+// 为 CLI 子进程解析最终代理：manual/direct 原样透传；system 模式借 Electron 的
 // resolveProxy 解析系统代理/PAC（避免纯系统代理环境下子进程直连超时）
-async function resolveAgyProxyConfig() {
+async function resolveAgyProxyConfig(probeUrl = 'https://daily-cloudcode-pa.googleapis.com/') {
   const config = currentProxyConfig();
   if (config.mode !== 'system') return config;
   try {
-    const resolved = await session.defaultSession.resolveProxy('https://daily-cloudcode-pa.googleapis.com/');
+    const resolved = await session.defaultSession.resolveProxy(probeUrl);
     return proxyConfigFromElectronResolved(resolved);
   } catch {
     return config;
@@ -1533,7 +1614,7 @@ const mergePolledAccounts = (latestAccounts, polled, originals = []) => {
       if (Object.prototype.hasOwnProperty.call(polledAccount, key)) merged[key] = polledAccount[key];
     }
     if (original) {
-      for (const key of ['identity', 'cliFingerprint', 'cliAuthSource']) {
+      for (const key of ['identity', 'cliFingerprint', 'cliAuthSource', 'cliAuthIsolated', 'cliAuthExpiresAt']) {
         if (polledAccount[key] !== original[key] && latestAccount[key] === original[key]) merged[key] = polledAccount[key];
       }
     }
@@ -2336,6 +2417,13 @@ function registerIpc() {
         : `本机没有可导入的 ${provider.name} 登录，请先在对应 CLI 登录`);
     }
     if (kind === 'antigravity') clearAntigravitySignInHold(auth);
+    clearCooldownForAuth(kind, auth);
+    const claudeLiveExpiryMs = kind === 'claude' ? claudeRefreshExpiryMs(auth) : null;
+    const liveAuthMeta = kind === 'claude'
+      ? { cliAuthIsolated: false, cliAuthExpiresAt: claudeLiveExpiryMs ? new Date(claudeLiveExpiryMs).toISOString() : null }
+      : kind === 'codex'
+        ? { cliAuthIsolated: false }
+        : {};
     const reloginId = String(options?.accountId || '').trim();
     if (reloginId) {
       const target = (state.accounts || []).find((account) => account.id === reloginId && account.providerId === kind);
@@ -2359,6 +2447,7 @@ function registerIpc() {
           ...(customTags ? { tags: customTags } : {}),
           cliAuthSource: 'snapshot',
           cliFingerprint: identity.fingerprint,
+          ...liveAuthMeta,
           status: 'active',
           authStatus: null,
           lastError: null,
@@ -2411,6 +2500,7 @@ function registerIpc() {
       tags: customTags,
       cliAuthSource: 'snapshot',
       cliFingerprint: identity.fingerprint,
+      ...liveAuthMeta,
       windowKeys,
       windows: [],
       status: 'active',
@@ -2567,6 +2657,293 @@ function registerIpc() {
     sendState(saved);
     await pollState([id], { manual: true }).catch(() => {});
     return { imported: 1, duplicate: false, name: account.name, display: identity.display || '', state: migrateState(store.loadState()) };
+  });
+  // ── 通用独立 CLI 登录快照落盘（供 Codex / Claude Code 独立登录共用）──
+  const commitIsolatedCliLogin = async (kind, auth, options = {}) => {
+    const state = migrateState(store.loadState());
+    if (!state) throw new Error('桌面状态尚未初始化');
+    const provider = (state.providers || []).find((item) => item.id === kind);
+    if (!provider) throw new Error(`找不到厂商配置：${kind}`);
+    const identity = cliIdentity(kind, auth);
+    if (!identity) throw new Error(`${provider.name} 授权信息不完整，请重新登录`);
+    clearCooldownForAuth(kind, auth);
+    const claudeExpiryMs = kind === 'claude' ? claudeRefreshExpiryMs(auth) : null;
+    const extraMeta = {
+      cliAuthIsolated: true,
+      ...(kind === 'claude' ? { cliAuthExpiresAt: claudeExpiryMs ? new Date(claudeExpiryMs).toISOString() : null } : {}),
+    };
+    const reloginId = String(options?.accountId || '').trim();
+    if (reloginId) {
+      const target = (state.accounts || []).find((account) => account.id === reloginId && account.providerId === kind);
+      if (!target) throw new Error(`找不到要重新登录的 ${provider.name} 账号`);
+      const conflict = (state.accounts || []).find((account) => account.id !== reloginId
+        && account.providerId === kind && account.cliAuthSource === 'snapshot' && account.cliFingerprint === identity.fingerprint);
+      if (conflict) return { imported: 0, duplicate: true, name: conflict.name, state: migrateState(store.loadState()) };
+      store.saveCredential(reloginId, '', { [SNAPSHOT_KEY]: JSON.stringify(auth) });
+      const customName = String(options?.name || '').trim();
+      const customTags = Array.isArray(options?.tags) ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
+      const switchedAccount = Boolean(identity.fingerprint && target.cliFingerprint && identity.fingerprint !== target.cliFingerprint);
+      const nextIdentity = (switchedAccount || !target.identity || target.identity.startsWith('…'))
+        ? (identity.display || target.identity)
+        : target.identity;
+      const updatedAccounts = (state.accounts || []).map((account) => account.id === reloginId
+        ? {
+          ...account,
+          identity: nextIdentity,
+          ...(switchedAccount ? { identityLocked: false } : {}),
+          ...(customName ? { name: customName } : {}),
+          ...(customTags ? { tags: customTags } : {}),
+          cliAuthSource: 'snapshot',
+          cliFingerprint: identity.fingerprint,
+          ...extraMeta,
+          status: 'active',
+          authStatus: null,
+          lastError: null,
+        }
+        : account);
+      const saved = store.saveState(cleanState({ ...state, accounts: updatedAccounts }));
+      sendState(saved);
+      await pollState([reloginId], { manual: true }).catch(() => {});
+      return { imported: 1, duplicate: false, relogin: true, name: customName || target.name, display: identity.display || '', state: migrateState(store.loadState()) };
+    }
+    const existing = (state.accounts || []).find((account) => account.providerId === kind && account.cliAuthSource === 'snapshot' && account.cliFingerprint === identity.fingerprint);
+    if (existing) return { imported: 0, duplicate: true, name: existing.name, state: migrateState(store.loadState()) };
+    const existingMirror = (state.accounts || []).find((account) => account.providerId === kind && account.cliAuthSource !== 'snapshot' && account.cliFingerprint === identity.fingerprint);
+    if (existingMirror) {
+      store.saveCredential(existingMirror.id, '', { [SNAPSHOT_KEY]: JSON.stringify(auth) });
+      const customName = String(options?.name || '').trim();
+      const customTags = Array.isArray(options?.tags) && options.tags.length ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
+      const updatedAccounts = (state.accounts || []).map((account) => account.id === existingMirror.id
+        ? {
+          ...account,
+          ...(customName ? { name: customName } : {}),
+          ...(customTags ? { tags: customTags } : {}),
+          identity: account.identity || identity.display || '',
+          cliAuthSource: 'snapshot',
+          cliFingerprint: identity.fingerprint,
+          ...extraMeta,
+          status: 'active',
+          authStatus: null,
+          lastError: null,
+        }
+        : account);
+      const saved = store.saveState(cleanState({ ...state, accounts: updatedAccounts }));
+      sendState(saved);
+      await pollState([existingMirror.id], { manual: true }).catch(() => {});
+      return { imported: 1, duplicate: false, upgraded: true, name: customName || existingMirror.name, display: identity.display || '', state: migrateState(store.loadState()) };
+    }
+    const id = `cli-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    store.saveCredential(id, '', { [SNAPSHOT_KEY]: JSON.stringify(auth) });
+    const windowKeys = provider.requestConfig?.windows?.length ? provider.requestConfig.windows : ['five_hour', 'weekly'];
+    const customName = String(options?.name || '').trim();
+    const customTags = (Array.isArray(options?.tags) ? options.tags : []).map((tag) => String(tag).trim()).filter(Boolean);
+    const account = {
+      id,
+      providerId: kind,
+      name: customName || provider.name,
+      identity: identity.display || '',
+      tags: customTags,
+      cliAuthSource: 'snapshot',
+      cliFingerprint: identity.fingerprint,
+      ...extraMeta,
+      windowKeys,
+      windows: [],
+      status: 'active',
+      lastError: null,
+      lastChecked: null,
+      lastTestAt: null,
+    };
+    const saved = store.saveState(cleanState({ ...state, accounts: [...(state.accounts || []), account] }));
+    sendState(saved);
+    await pollState([id], { manual: true }).catch(() => {});
+    return { imported: 1, duplicate: false, name: account.name, display: identity.display || '', state: migrateState(store.loadState()) };
+  };
+
+  // ── Codex 独立 ChatGPT OAuth 登录（浏览器 PKCE + 设备码双模式，零 CLI 依赖、不碰 ~/.codex）──
+  const codexLoginCleaner = setInterval(() => {
+    for (const [key, entry] of codexPendingLogins) {
+      if (Date.now() - entry.createdAt > 15 * 60_000) {
+        entry.cancel?.().catch?.(() => {});
+        codexPendingLogins.delete(key);
+      }
+    }
+  }, 60_000);
+  codexLoginCleaner.unref?.();
+
+  ipcMain.handle('codex:login-start', async (_event, options = {}) => {
+    const mode = options?.mode === 'device' ? 'device' : 'browser';
+    // 同时间仅保留最新一个浏览器 1455 监听会话：未完成的旧会话直接取消，已完成的旧会话立即释放监听端口但保留其 auth
+    if (mode === 'browser') {
+      for (const [oldKey, oldEntry] of codexPendingLogins) {
+        if (oldEntry.mode !== 'browser') continue;
+        if (!oldEntry.auth && !oldEntry.getAuth?.()) {
+          await oldEntry.cancel?.().catch?.(() => {});
+          codexPendingLogins.delete(oldKey);
+        } else {
+          await oldEntry.closeListener?.().catch?.(() => {});
+        }
+      }
+    }
+    const fetcher = (...args) => net.fetch(...args);
+    const sessionObj = mode === 'device'
+      ? await startCodexDeviceLogin({ fetcher })
+      : await startCodexBrowserLogin({ fetcher });
+    const key = crypto.randomBytes(12).toString('hex');
+    codexPendingLogins.set(key, { ...sessionObj, createdAt: Date.now() });
+    if (mode === 'device') {
+      return {
+        key,
+        mode: 'device',
+        verificationUri: sessionObj.verificationUri,
+        userCode: sessionObj.userCode,
+        intervalMs: sessionObj.intervalMs,
+      };
+    }
+    return {
+      key,
+      mode: 'browser',
+      url: sessionObj.url,
+      callbackBlocked: sessionObj.callbackBlocked,
+      callbackPort: sessionObj.callbackPort,
+    };
+  });
+  ipcMain.handle('codex:login-poll', async (_event, key) => {
+    const entry = codexPendingLogins.get(String(key || ''));
+    if (!entry) return { status: 'expired' };
+    const polled = await entry.poll();
+    if (polled?.status === 'success') {
+      const done = entry.getAuth?.();
+      if (done?.auth) entry.auth = done.auth;
+    }
+    return polled;
+  });
+  ipcMain.handle('codex:login-submit', async (_event, key, rawCallback) => {
+    const k = String(key || '');
+    const entry = codexPendingLogins.get(k);
+    if (!entry || typeof entry.submitCallback !== 'function') {
+      return { ok: false, ended: true, error: '登录会话已失效，请重新发起登录' };
+    }
+    try {
+      const verified = await entry.submitCallback(rawCallback);
+      if (!verified?.auth) {
+        codexPendingLogins.delete(k);
+        return { ok: false, ended: true, error: 'ChatGPT 授权信息不完整，请重新登录' };
+      }
+      entry.auth = verified.auth;
+      return { ok: true, display: verified.display || '', planType: verified.planType || '', fingerprint: verified.fingerprint };
+    } catch (error) {
+      const st = entry.poll?.();
+      const ended = !st || (st.status !== 'waiting' && st.status !== 'exchanging');
+      if (ended) codexPendingLogins.delete(k);
+      return { ok: false, ended, error: error?.message || '验证 ChatGPT 回调失败' };
+    }
+  });
+  ipcMain.handle('codex:login-cancel', async (_event, key) => {
+    const k = String(key || '');
+    const entry = codexPendingLogins.get(k);
+    codexPendingLogins.delete(k);
+    if (entry?.cancel) await entry.cancel().catch(() => {});
+    return true;
+  });
+  ipcMain.handle('codex:login-import', async (_event, key, options = {}) => {
+    const k = String(key || '');
+    const entry = codexPendingLogins.get(k);
+    const auth = entry?.auth || entry?.getAuth?.()?.auth;
+    codexPendingLogins.delete(k);
+    if (entry?.cancel) entry.cancel().catch(() => {});
+    if (!auth) throw new Error('授权会话已失效，请重新发起 ChatGPT 登录');
+    return commitIsolatedCliLogin('codex', auth, options);
+  });
+
+  // ── Claude Code 独立账号登录（隔离 CLAUDE_CONFIG_DIR + `claude auth login --claudeai`）──
+  const claudeLoginCleaner = setInterval(() => {
+    for (const [key, entry] of claudePendingLogins) {
+      if (Date.now() - entry.createdAt > 15 * 60_000) {
+        entry.cancel?.().catch?.(() => {});
+        claudePendingLogins.delete(key);
+      }
+    }
+  }, 60_000);
+  claudeLoginCleaner.unref?.();
+
+  ipcMain.handle('claude:login-start', async () => {
+    const proxyConfig = await resolveAgyProxyConfig('https://platform.claude.com/');
+    const browserExePath = (process.platform === 'win32' && app.isPackaged) ? process.execPath : '';
+    // 注意：回调转发给本机 127.0.0.1 监听器必须走原生 fetch（绕过 Electron 会话代理，避免代理拦截回环地址）
+    const sessionObj = await startClaudeCliLogin({
+      proxyConfig,
+      browserExePath,
+      fetcher: globalThis.fetch,
+    });
+    const key = crypto.randomBytes(12).toString('hex');
+    const entry = { ...sessionObj, createdAt: Date.now() };
+    const initialPoll = sessionObj.poll?.();
+    const alreadyDone = initialPoll?.status === 'success';
+    if (alreadyDone) {
+      const done = sessionObj.getAuth?.();
+      if (done?.auth) entry.auth = done.auth;
+    }
+    claudePendingLogins.set(key, entry);
+    return {
+      key,
+      mode: sessionObj.mode,
+      url: sessionObj.url,
+      fallbackUrl: sessionObj.fallbackUrl || '',
+      ...(alreadyDone ? { alreadyDone: true, display: initialPoll.display || '', expiresAt: initialPoll.expiresAt || null } : {}),
+    };
+  });
+  ipcMain.handle('claude:login-poll', async (_event, key) => {
+    const entry = claudePendingLogins.get(String(key || ''));
+    if (!entry) return { status: 'canceled' };
+    const polled = entry.poll();
+    if (polled?.status === 'success') {
+      const done = entry.getAuth?.();
+      if (done?.auth) entry.auth = done.auth;
+    }
+    return polled;
+  });
+  ipcMain.handle('claude:login-submit', async (_event, key, codeOrUrl) => {
+    const k = String(key || '');
+    const entry = claudePendingLogins.get(k);
+    if (!entry || typeof entry.submitCode !== 'function') {
+      return { ok: false, ended: true, error: '登录会话已失效，请重新获取登录链接' };
+    }
+    try {
+      const verified = await entry.submitCode(codeOrUrl);
+      if (!verified?.auth) {
+        claudePendingLogins.delete(k);
+        return { ok: false, ended: true, error: 'Claude 授权信息不完整，请重新登录' };
+      }
+      entry.auth = verified.auth;
+      return {
+        ok: true,
+        display: verified.display || '',
+        fingerprint: verified.fingerprint,
+        expiresAt: verified.expiresAt || null,
+      };
+    } catch (error) {
+      // 仅当进程已终止时才移除会话；格式校验或回环拒收错误保留会话允许重新粘贴
+      const st = entry.poll?.();
+      const ended = !st || st.status !== 'waiting';
+      if (ended) claudePendingLogins.delete(k);
+      return { ok: false, ended, error: error?.message || '验证 Claude 授权失败' };
+    }
+  });
+  ipcMain.handle('claude:login-cancel', async (_event, key) => {
+    const k = String(key || '');
+    const entry = claudePendingLogins.get(k);
+    claudePendingLogins.delete(k);
+    if (entry?.cancel) await entry.cancel().catch(() => {});
+    return true;
+  });
+  ipcMain.handle('claude:login-import', async (_event, key, options = {}) => {
+    const k = String(key || '');
+    const entry = claudePendingLogins.get(k);
+    const auth = entry?.auth || entry?.getAuth?.()?.auth;
+    claudePendingLogins.delete(k);
+    if (entry?.cancel) entry.cancel().catch(() => {});
+    if (!auth) throw new Error('授权会话已失效，请重新发起 Claude 登录');
+    return commitIsolatedCliLogin('claude', auth, options);
   });
   // ── GitHub Copilot 设备码登录（github.com OAuth Device Flow）──
   // VS Code Copilot 同款 client：用户在浏览器打开 github.com/login/device 输入设备码授权。
@@ -3127,6 +3504,7 @@ if (!app.requestSingleInstanceLock()) {
     else if (cycleRepair.error) startupLog('ready: 周期档案修复失败', cycleRepair.error);
     await scrubLegacyProviderUsagePartitions();
     sweepStaleUsageHomes().catch(() => {});
+    sweepStaleClaudeLoginDirs().catch(() => {});
     applyProxySetting();
     refreshLiveIdentities();
     registerIpc();
@@ -3178,6 +3556,16 @@ app.on('before-quit', () => {
     entry.cancelSync?.();
     entry.cancel?.().catch?.(() => {});
     antigravityPendingLogins.delete(key);
+  }
+  for (const [key, entry] of codexPendingLogins) {
+    entry.cancelSync?.();
+    entry.cancel?.().catch?.(() => {});
+    codexPendingLogins.delete(key);
+  }
+  for (const [key, entry] of claudePendingLogins) {
+    entry.cancelSync?.();
+    entry.cancel?.().catch?.(() => {});
+    claudePendingLogins.delete(key);
   }
   const usageAccountIds = new Set([
     ...providerUsageWindows.keys(),

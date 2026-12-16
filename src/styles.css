@@ -802,7 +802,10 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
 /* 令牌失效后的重新扫码入口：总览卡片的异常图标变成可点按钮，行式视图在「需处理」旁给文字入口 */
 .card-status-icon.relogin { border: none; padding: 0; cursor: pointer; transition: transform .12s ease-out; }
 .card-status-icon.relogin:hover { transform: scale(1.15); }
+.card-status-icon.expiring { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
 .text-button.relogin-link { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; color: var(--coral); font-size: 10px; }
+.text-button.expiry-link { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; color: var(--amber); font-size: 10px; }
+.text-button.relogin-link.is-static, .text-button.expiry-link.is-static { cursor: default; }
 /* 添加账号表单底部：CLI 官方订阅引导脚注（轻量，不打断表单视觉） */
 .cli-import-hint { display: flex; align-items: center; gap: 6px; margin: -4px 0 14px; color: var(--faint); font-size: 10px; }
 .cli-import-hint .text-button { margin-left: auto; }

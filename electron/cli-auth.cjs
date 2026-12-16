@@ -128,6 +128,11 @@ const readClaudeProfile = () => {
 const claudeProfileOf = (auth) => (auth && typeof auth === 'object'
   && auth[CLAUDE_PROFILE_KEY] && typeof auth[CLAUDE_PROFILE_KEY] === 'object'
   && auth[CLAUDE_PROFILE_KEY].accountUuid ? auth[CLAUDE_PROFILE_KEY] : null);
+// 独立登录快照标记：通过隔离 CLAUDE_CONFIG_DIR 独立授权的账号拥有独立的 refresh token 链，
+// 绝不跟随本机 ~/.claude live、不采纳 live、也不回写 live（避免两套会话互踢）。
+const isClaudeIsolatedAuth = (auth) => Boolean(auth && typeof auth === 'object'
+  && auth[CLAUDE_PROFILE_KEY] && typeof auth[CLAUDE_PROFILE_KEY] === 'object'
+  && auth[CLAUDE_PROFILE_KEY].isolated === true);
 // 同一账号判定：accountUuid 相同；双方都带组织时组织也须相同（同邮箱可挂个人 + 多组织席位）
 const claudeProfileMatches = (left, right) => Boolean(left && right
   && left.accountUuid === right.accountUuid
@@ -642,8 +647,10 @@ const cliIdentity = (kind, auth) => {
       email = profile.emailAddress || '';
       fingerprint = profile.accountUuid;
     } else {
+      const metaEmail = String(auth?.[CLAUDE_PROFILE_KEY]?.emailAddress || '').trim().toLowerCase();
       const oauth = claudeOauthOf(auth) || {};
       const claims = parseJwtClaims(oauth.accessToken || oauth.access_token);
+      email = metaEmail;
       fingerprint = String(claims?.sub || claims?.user_id || '') || shaTag(oauth.refreshToken || oauth.refresh_token || oauth.accessToken || oauth.access_token);
     }
   } else if (kind === 'kimi') {
@@ -702,7 +709,7 @@ const parseCliSnapshot = (kind, secretVariables = {}) => {
 // 快照退为该账号离开本机后的回落（magpie 的 syncClaudeDir 同策略）。
 const resolveCliAuth = (kind, secretVariables = {}) => {
   const snapshot = parseCliSnapshot(kind, secretVariables);
-  if (kind === 'claude' && snapshot) {
+  if (kind === 'claude' && snapshot && !isClaudeIsolatedAuth(snapshot)) {
     const live = readClaudeLiveAuth();
     if (live && hasTokens('claude', live)
       && claudeProfileMatches(claudeProfileOf(snapshot), claudeProfileOf(live))) {
@@ -779,6 +786,23 @@ const accessTokenExpiryMs = (kind, auth) => {
   }
   const ms = Number(auth?.expiry_date);
   return Number.isFinite(ms) && ms > 0 ? ms : null;
+};
+
+// Claude Code 刷新令牌的硬到期时间（约 30 天，续期 access token 不会顺延该上限；对照 Magpie claudeSignInEnds）。
+// 若 access token 的过期时间反超该值 3 天以上，说明该字段不可信，按未设置处理。
+const CLAUDE_ENDS_SKEW_MS = 3 * 86_400_000;
+const claudeRefreshExpiryMs = (auth) => {
+  if (!auth || typeof auth !== 'object') return null;
+  const oauth = claudeOauthOf(auth) || {};
+  const refreshExp = normalizeExpiryMs(
+    oauth.refreshTokenExpiresAt
+    ?? oauth.refresh_token_expires_at
+    ?? auth?.[CLAUDE_PROFILE_KEY]?.refreshTokenExpiresAt,
+  );
+  if (!refreshExp) return null;
+  const accessExp = accessTokenExpiryMs('claude', auth);
+  if (accessExp && accessExp > refreshExp + CLAUDE_ENDS_SKEW_MS) return null;
+  return refreshExp;
 };
 
 const shouldRefreshFirst = (kind, auth) => {
@@ -878,7 +902,9 @@ async function refreshClaudeAuth(auth, fetcher, timeoutMs) {
     // 吊销（Claude 官方登录不支持多设备同时保活）；本机登录已变化 → 提示重新导入。
     // （同账号的「本机已变化」通常已被 resolveCliAuth 的跟随分支吸收，走不到这里。）
     let hint = '请在 Claude Code 重新登录该账号后重新导入';
-    {
+    if (isClaudeIsolatedAuth(auth)) {
+      hint = '该独立登录的 Claude 凭据已失效或已到 30 天有效期上限，请点击「重新登录」重新授权';
+    } else {
       const liveRefresh = refreshTokenOf('claude', readClaudeLiveAuth());
       const attempted = oauth.refreshToken || oauth.refresh_token;
       hint = liveRefresh && liveRefresh !== attempted
@@ -896,7 +922,15 @@ async function refreshClaudeAuth(auth, fetcher, timeoutMs) {
     ?? (Number.isFinite(Number(payload.expires_in)) && Number(payload.expires_in) > 0
       ? Date.now() + Number(payload.expires_in) * 1000 : null);
   if (expiryMs) nextOauth.expiresAt = expiryMs;
-  return { ...auth, [oauthKey]: nextOauth };
+  // refreshTokenExpiresAt 只在 Anthropic 明确下发新值时更新，否则原样保留（续期不顺延 30 天上限）
+  const nextRefreshExp = normalizeExpiryMs(payload.refresh_token_expires_at)
+    ?? (Number.isFinite(Number(payload.refresh_token_expires_in)) && Number(payload.refresh_token_expires_in) > 0
+      ? Date.now() + Number(payload.refresh_token_expires_in) * 1000 : null);
+  if (nextRefreshExp) nextOauth.refreshTokenExpiresAt = nextRefreshExp;
+  const nextMeta = nextRefreshExp && auth?.[CLAUDE_PROFILE_KEY]
+    ? { [CLAUDE_PROFILE_KEY]: { ...auth[CLAUDE_PROFILE_KEY], refreshTokenExpiresAt: nextRefreshExp } }
+    : {};
+  return { ...auth, ...nextMeta, [oauthKey]: nextOauth };
 }
 
 async function refreshGeminiAuth(auth, fetcher, timeoutMs) {
@@ -1231,8 +1265,11 @@ const authVersionMatches = (kind, current, previous) => {
 const writeLiveIfCurrent = (kind, previousAuth, nextAuth) => {
   if (!nextAuth) return false;
   // Grok Bot 客户端的 sand-secrets.json 是其私有加密存储，保持只读，续期结果只更新账号快照；
-  // Antigravity 的凭据管理器条目同理（gemini:antigravity 是桌面版的私有存储）
+  // Antigravity 的凭据管理器条目同理（gemini:antigravity 是桌面版的私有存储）；
+  // Claude / Codex 独立登录快照拥有独立 OAuth 会话链，绝不回写本机 ~/.claude 或 ~/.codex
   if (kind === 'grokbot' || kind === 'antigravity') return false;
+  if (kind === 'claude' && (isClaudeIsolatedAuth(previousAuth) || isClaudeIsolatedAuth(nextAuth))) return false;
+  if (kind === 'codex' && (previousAuth?.qdIsolated || nextAuth?.qdIsolated)) return false;
   if (kind === 'grok') return writeGrokLiveIfCurrent(previousAuth, nextAuth);
   const livePath = liveAuthPath(kind);
   if (!livePath) return false;
@@ -1391,7 +1428,7 @@ const refreshForRequestWithAdoption = async (kind, previous, fetcher, timeoutMs)
   try {
     return { next: await refreshForRequest(kind, previous, fetcher, timeoutMs), previous };
   } catch (error) {
-    if (!error?.permanent || kind !== 'claude') throw error;
+    if (!error?.permanent || kind !== 'claude' || isClaudeIsolatedAuth(previous)) throw error;
     const live = readClaudeLiveAuth();
     const liveRefresh = refreshTokenOf('claude', live);
     if (!liveRefresh || liveRefresh === refreshTokenOf('claude', previous)
@@ -1455,6 +1492,8 @@ module.exports = {
   readClaudeProfile,
   claudeProfileOf,
   claudeProfileMatches,
+  isClaudeIsolatedAuth,
+  claudeRefreshExpiryMs,
   CLAUDE_PROFILE_KEY,
   cliIdentity,
   claudeOauthOf,
