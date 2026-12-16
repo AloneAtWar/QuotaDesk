@@ -171,8 +171,8 @@ const reloginChannel = (provider, account = null) => {
     if (account && !account.cliAuthSource) return { kind: 'kimi', action: '扫码登录', title: 'Kimi API Key 已失效：点击扫码登录，或编辑该账号更换 API Key' };
     return { kind: 'kimi', action: '重新扫码', title: 'Kimi 订阅令牌已失效，点击重新扫码登录' };
   }
-  if (provider?.id === 'grok' || mode === 'grok') return { kind: 'grok', action: '重新导入', title: 'Grok 令牌已失效，点击重新导入本机 CLI 登录' };
-  if (provider?.id === 'grokbot' || mode === 'grokbot') return { kind: 'grok', action: '重新导入', title: 'Grok Bot 登录已失效，点击重新导入本机客户端登录' };
+  if (provider?.id === 'grok' || mode === 'grok') return { kind: 'cli', action: '重新登录', title: 'Grok 令牌已失效，点击重新导入本机 CLI 登录或独立设备码登录 xAI 账号' };
+  if (provider?.id === 'grokbot' || mode === 'grokbot') return { kind: 'cli', action: '重新登录', title: 'Grok Bot 登录已失效，点击重新导入本机客户端登录或独立浏览器登录' };
   // Claude / Codex 支持独立登录（不切换本机 CLI 当前账号）与本机导入双入口
   if (provider?.id === 'claude' || mode === 'claude') return { kind: 'cli', action: '重新登录', title: 'Claude 登录已失效，点击重新导入本机登录或通过 claude CLI 独立登录' };
   if (provider?.id === 'codex' || mode === 'codex') return { kind: 'cli', action: '重新登录', title: 'Codex 登录已失效，点击重新导入本机登录或独立登录 ChatGPT 账号' };
@@ -3399,7 +3399,7 @@ function AccountEditModalV2({ account, provider, onClose, onSave, onTestDraft, o
   // Antigravity 无快照的历史/镜像账号：登录态来自本机 Antigravity 桌面版，单独给一条说明
   const antigravityManaged = adapterMode === 'antigravity' && account.cliAuthSource !== 'snapshot';
   const claudeExpiry = claudeExpiryNotice(account, provider);
-  const supportsIndependentLogin = ['antigravity', 'codex', 'claude'].includes(adapterMode);
+  const supportsIndependentLogin = ['antigravity', 'codex', 'claude', 'grok', 'grokbot'].includes(adapterMode);
   // 表单草稿连通性测试：不保存任何修改；留空的凭据/密钥由主进程回退到已存值
   const runTest = async () => {
     if (!name.trim() || (!cliProvider && !accountEndpoint) || !selected.length) return;
@@ -3411,7 +3411,7 @@ function AccountEditModalV2({ account, provider, onClose, onSave, onTestDraft, o
     } finally { setTesting(false); }
   };
   const submit = async (event) => { event.preventDefault(); if (!name.trim() || (!cliProvider && !accountEndpoint) || !selected.length) return; if (keyChanged && !keyConfirmed) return; const { publicVariables, secretVariables } = splitVariableValues(provider, variableValues); setSaving(true); setSaveError(null); const normalizedWidgetOrder = widgetWindowOrder && !isDefaultWidgetOrder(orderItems, widgetWindowOrder) ? widgetWindowOrder : undefined; try { await onSave({ account, name: name.trim(), identity: identity.trim(), tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean), endpoint: accountEndpoint, windowKeys: selected, widgetWindowOrder: normalizedWidgetOrder, timeoutSeconds: clampAccountTimeout(timeoutSeconds), variables: publicVariables, secretVariables, credential: credential.trim() }); } catch (error) { setSaveError(error?.message || '保存失败，请稍后重试'); } finally { setSaving(false); } };
-  return <div className="modal-backdrop" onClick={onClose}><form className="modal" onSubmit={submit} onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><h2>编辑 {account.name}</h2></div></div><div className="form-grid"><label className="field"><span>账号名</span><input required value={name} onChange={(event) => setName(event.target.value)} /></label><label className="field"><span>标识</span><input value={identity} onChange={(event) => setIdentity(event.target.value)} /></label></div><label className="field"><span>标签 <small>用逗号分隔，可留空</small></span><input value={tags} onChange={(event) => setTags(event.target.value)} /></label>{!['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && !cliProvider && <label className="field"><span>详细额度接口路径</span><input required value={endpoint} onChange={(event) => setEndpoint(event.target.value)} /></label>}<div className="form-grid"><label className="field"><span>请求超时（秒）<small>5–120，默认 15；跨境或代理网络可调大</small></span><input type="number" min="5" max="120" value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(event.target.value)} placeholder="15" /></label></div><div className="field"><span>额度窗口{provider?.id === 'deepseek' && <small>可单选币种锁定口径，或双选按币种分列记录</small>}</span><div className="window-choice">{availableWindows.map((key) => <button type="button" key={key} className={`window-choice-item ${selected.includes(key) ? 'selected' : ''}`} onClick={() => toggle(key)}><span>{selected.includes(key) ? <Check size={14} /> : <span className="empty-check" />}</span>{windowDisplayLabel(key)}</button>)}</div></div><div className="field"><span>浮窗额度顺序 <small>按当前实际额度窗口排序</small></span><WidgetWindowOrderEditor items={orderItems} customOrder={widgetWindowOrder} onChange={setWidgetWindowOrder} /></div>{account.cliAuthSource === 'snapshot' && <div className="adapter-note"><ShieldCheck size={15} /><span>{cliProvider && (provider?.requestConfig?.adapterMode === 'kimi' || provider?.adapter === 'kimi') ? '该账号使用扫码导入的 Kimi 订阅登录快照：令牌由本应用自动续期；若登录在官方侧失效，请重新扫码「导入订阅登录」。' : cliProvider && (provider?.requestConfig?.adapterMode === 'copilot' || provider?.adapter === 'copilot') ? '该账号使用设备码授权的 GitHub 登录快照：令牌长期有效、无需续期；若授权被吊销或已改密，请重新「导入订阅登录」完成设备码授权。' : cliProvider && (provider?.requestConfig?.adapterMode === 'claude' || provider?.adapter === 'claude') ? (account.cliAuthIsolated ? '该账号使用独立登录的 Claude 快照：拥有独立刷新链，不触碰也不跟随本机 ~/.claude 登录；刷新凭据约有 30 天上限（续期不顺延），到期前点击下方重新登录即可。' : '该账号使用导入的 Claude 登录快照：令牌由本应用自动续期；本机 Claude Code 登录同一账号时会自动跟随其凭据。也可点击下方「重新登录 / 导入」切换为独立登录，避免与本机 CLI 共享刷新链。') : cliProvider && (provider?.requestConfig?.adapterMode === 'codex' || provider?.adapter === 'codex') && account.cliAuthIsolated ? '该账号使用独立登录的 ChatGPT 快照：令牌由本应用自动续期，不触碰也不依赖本机 ~/.codex/auth.json；若登录失效，点击下方「重新登录 / 导入」即可。' : '该账号使用独立的登录快照：令牌由本应用自动续期，不依赖本机 CLI 当前激活的 profile；若登录在官方侧失效，请重新登录后再次「导入订阅登录」。'}</span></div>}{claudeExpiry && <div className="adapter-note update-error"><Clock3 size={15} /><span>{onReloginCli && account.cliAuthSource === 'snapshot' ? claudeExpiry.note : claudeExpiry.titleReadOnly}</span></div>}{account.cliAuthSource === 'snapshot' && ['claude', 'codex', 'gemini', 'antigravity', 'grok', 'grokbot'].includes(provider?.requestConfig?.adapterMode || provider?.adapter) && onReloginCli && <div className="kimi-upgrade-card"><div className="adapter-note"><RefreshCw size={15} /><span>{adapterMode === 'antigravity' ? '手动替换底层凭据：可重新导入本机桌面版登录，或通过 agy CLI 独立登录 Google 账号覆盖快照（不影响桌面版当前账号）。' : adapterMode === 'codex' ? '手动替换底层凭据：可重新导入本机 ~/.codex 登录，或直接独立登录 ChatGPT 账号覆盖快照（不影响本机 Codex 当前账号）。' : adapterMode === 'claude' ? '手动替换底层凭据：可重新导入本机 ~/.claude 登录，或通过 claude CLI 在隔离目录独立登录覆盖快照（不覆盖本机当前账号）。' : '手动替换底层凭据：在本机 CLI 重新登录该账号后，点击右侧按钮把最新登录回写进快照（身份指纹随之一并更新）。'}</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onReloginCli}><RefreshCw size={13} /> {supportsIndependentLogin ? '重新登录 / 导入' : '重新导入本机登录'}</button></div>}{kimiKeyAccount && onScanLogin && <div className="kimi-upgrade-card"><div className="adapter-note"><QrCode size={15} /><span>该账号当前使用 API Key 查询额度，无法获取月订阅额度。可扫码登录切换为订阅模式（5 小时 / 7 天 / 月）；<b>请确保扫码账号与 API Key 属于同一用户，否则额度数据可能错乱</b>。扫码后 API Key 会保留（便于 cc-switch 导入时去重）。</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onScanLogin}><QrCode size={13} /> 扫码登录</button></div>}{variableDefinitions.length > 0 && <div className="adapter-config account-variables"><span className="eyebrow">厂商变量</span><div className="form-grid">{variableDefinitions.map((item) => <label className="field" key={item.key}><span>{item.label || item.key}{item.secret && <small> 留空保留原值</small>}</span><input type={item.secret ? 'password' : 'text'} required={item.required && !item.secret} value={variableValues[item.key] ?? ''} onChange={(event) => { const value = event.target.value; setVariableValues((old) => ({ ...old, [item.key]: value })); if (item.secret) setKeyConfirmed(false); }} placeholder={item.secret ? '未修改' : (item.defaultValue || item.key)} /></label>)}</div></div>}{credentialEditable && <label className="field"><span>{kimiKeyAccount ? 'API Key' : '凭据 / API Token'} <small>留空保留原值</small></span><div className="input-with-icon"><KeyRound size={15} /><input type="password" value={credential} onChange={(event) => { setCredential(event.target.value); setKeyConfirmed(false); }} placeholder="需要更换时再输入" /></div></label>}{antigravityManaged && <div className="adapter-note"><ShieldCheck size={15} /><span>该账号的登录态来自本机 Antigravity 桌面版（Windows 凭据管理器），没有可填写的 API Key；如登录已失效，请在 Antigravity 中重新登录。</span></div>}<ProviderUsageConnectionCard account={account} provider={provider} onState={onProviderUsageState} />{testResult && <div className={`draft-test-result ${testResult.ok ? 'ok' : 'fail'}`}><span>{testResult.ok ? '测试通过' : '测试失败'} · {testResult.message}</span></div>}{saveError && <div className="draft-test-result fail"><span>保存失败 · {saveError}</span></div>}{keyChanged && <div className="key-change-confirm"><div className="adapter-note key-change-note"><AlertCircle size={15} /><span>你修改了 API Key / 凭据：若新 Key 与原账号不属于同一个账号，该账号的额度与历史数据可能错乱。若确实换了账号，建议停用当前账号并另建新账号，而不是直接覆盖保存。</span></div><label className="key-change-check"><input type="checkbox" checked={keyConfirmed} onChange={(event) => setKeyConfirmed(event.target.checked)} />我已确认新 API Key 无误（属于同一账号），继续保存</label></div>}<div className="modal-actions"><button type="button" className="outline-button" onClick={onClose}>取消</button><button type="button" className="outline-button" disabled={testing || !name.trim() || (!cliProvider && !accountEndpoint) || !selected.length} onClick={runTest}>{testing ? '测试中…' : '测试'}</button><button className="primary-button" disabled={saving || !selected.length || (keyChanged && !keyConfirmed)}>{saving ? '正在保存' : '保存'}</button></div></form></div>;
+  return <div className="modal-backdrop" onClick={onClose}><form className="modal" onSubmit={submit} onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><h2>编辑 {account.name}</h2></div></div><div className="form-grid"><label className="field"><span>账号名</span><input required value={name} onChange={(event) => setName(event.target.value)} /></label><label className="field"><span>标识</span><input value={identity} onChange={(event) => setIdentity(event.target.value)} /></label></div><label className="field"><span>标签 <small>用逗号分隔，可留空</small></span><input value={tags} onChange={(event) => setTags(event.target.value)} /></label>{!['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && !cliProvider && <label className="field"><span>详细额度接口路径</span><input required value={endpoint} onChange={(event) => setEndpoint(event.target.value)} /></label>}<div className="form-grid"><label className="field"><span>请求超时（秒）<small>5–120，默认 15；跨境或代理网络可调大</small></span><input type="number" min="5" max="120" value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(event.target.value)} placeholder="15" /></label></div><div className="field"><span>额度窗口{provider?.id === 'deepseek' && <small>可单选币种锁定口径，或双选按币种分列记录</small>}</span><div className="window-choice">{availableWindows.map((key) => <button type="button" key={key} className={`window-choice-item ${selected.includes(key) ? 'selected' : ''}`} onClick={() => toggle(key)}><span>{selected.includes(key) ? <Check size={14} /> : <span className="empty-check" />}</span>{windowDisplayLabel(key)}</button>)}</div></div><div className="field"><span>浮窗额度顺序 <small>按当前实际额度窗口排序</small></span><WidgetWindowOrderEditor items={orderItems} customOrder={widgetWindowOrder} onChange={setWidgetWindowOrder} /></div>{account.cliAuthSource === 'snapshot' && <div className="adapter-note"><ShieldCheck size={15} /><span>{cliProvider && (provider?.requestConfig?.adapterMode === 'kimi' || provider?.adapter === 'kimi') ? '该账号使用扫码导入的 Kimi 订阅登录快照：令牌由本应用自动续期；若登录在官方侧失效，请重新扫码「导入订阅登录」。' : cliProvider && (provider?.requestConfig?.adapterMode === 'copilot' || provider?.adapter === 'copilot') ? '该账号使用设备码授权的 GitHub 登录快照：令牌长期有效、无需续期；若授权被吊销或已改密，请重新「导入订阅登录」完成设备码授权。' : cliProvider && (provider?.requestConfig?.adapterMode === 'claude' || provider?.adapter === 'claude') ? (account.cliAuthIsolated ? '该账号使用独立登录的 Claude 快照：拥有独立刷新链，不触碰也不跟随本机 ~/.claude 登录；刷新凭据约有 30 天上限（续期不顺延），到期前点击下方重新登录即可。' : '该账号使用导入的 Claude 登录快照：令牌由本应用自动续期；本机 Claude Code 登录同一账号时会自动跟随其凭据。也可点击下方「重新登录 / 导入」切换为独立登录，避免与本机 CLI 共享刷新链。') : cliProvider && (provider?.requestConfig?.adapterMode === 'codex' || provider?.adapter === 'codex') && account.cliAuthIsolated ? '该账号使用独立登录的 ChatGPT 快照：令牌由本应用自动续期，不触碰也不依赖本机 ~/.codex/auth.json；若登录失效，点击下方「重新登录 / 导入」即可。' : cliProvider && (provider?.requestConfig?.adapterMode === 'grok' || provider?.adapter === 'grok') && account.cliAuthIsolated ? '该账号使用独立设备码登录的 xAI 快照：拥有独立刷新链，不触碰也不依赖本机 ~/.grok/auth.json，避免与本机 CLI 互踢；若登录失效，点击下方「重新登录 / 导入」即可。' : cliProvider && (provider?.requestConfig?.adapterMode === 'grokbot' || provider?.adapter === 'grokbot') && account.cliAuthIsolated ? '该账号使用独立浏览器登录的 Grok Bot 快照：令牌由本应用自动续期，不依赖也不触碰本机 Grok Bot 桌面客户端；若登录失效，点击下方「重新登录 / 导入」即可。' : '该账号使用独立的登录快照：令牌由本应用自动续期，不依赖本机 CLI 当前激活的 profile；若登录在官方侧失效，请重新登录后再次「导入订阅登录」。'}</span></div>}{claudeExpiry && <div className="adapter-note update-error"><Clock3 size={15} /><span>{onReloginCli && account.cliAuthSource === 'snapshot' ? claudeExpiry.note : claudeExpiry.titleReadOnly}</span></div>}{account.cliAuthSource === 'snapshot' && ['claude', 'codex', 'gemini', 'antigravity', 'grok', 'grokbot'].includes(provider?.requestConfig?.adapterMode || provider?.adapter) && onReloginCli && <div className="kimi-upgrade-card"><div className="adapter-note"><RefreshCw size={15} /><span>{adapterMode === 'antigravity' ? '手动替换底层凭据：可重新导入本机桌面版登录，或通过 agy CLI 独立登录 Google 账号覆盖快照（不影响桌面版当前账号）。' : adapterMode === 'codex' ? '手动替换底层凭据：可重新导入本机 ~/.codex 登录，或直接独立登录 ChatGPT 账号覆盖快照（不影响本机 Codex 当前账号）。' : adapterMode === 'claude' ? '手动替换底层凭据：可重新导入本机 ~/.claude 登录，或通过 claude CLI 在隔离目录独立登录覆盖快照（不覆盖本机当前账号）。' : adapterMode === 'grok' ? '手动替换底层凭据：可重新导入本机 ~/.grok 登录，或直接通过 xAI 设备码独立登录覆盖快照（不触碰本机 grok CLI）。' : adapterMode === 'grokbot' ? '手动替换底层凭据：可重新导入本机 Grok Bot 客户端登录，或直接通过独立浏览器登录覆盖快照（不影响本机客户端）。' : '手动替换底层凭据：在本机 CLI 重新登录该账号后，点击右侧按钮把最新登录回写进快照（身份指纹随之一并更新）。'}</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onReloginCli}><RefreshCw size={13} /> {supportsIndependentLogin ? '重新登录 / 导入' : '重新导入本机登录'}</button></div>}{kimiKeyAccount && onScanLogin && <div className="kimi-upgrade-card"><div className="adapter-note"><QrCode size={15} /><span>该账号当前使用 API Key 查询额度，无法获取月订阅额度。可扫码登录切换为订阅模式（5 小时 / 7 天 / 月）；<b>请确保扫码账号与 API Key 属于同一用户，否则额度数据可能错乱</b>。扫码后 API Key 会保留（便于 cc-switch 导入时去重）。</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onScanLogin}><QrCode size={13} /> 扫码登录</button></div>}{variableDefinitions.length > 0 && <div className="adapter-config account-variables"><span className="eyebrow">厂商变量</span><div className="form-grid">{variableDefinitions.map((item) => <label className="field" key={item.key}><span>{item.label || item.key}{item.secret && <small> 留空保留原值</small>}</span><input type={item.secret ? 'password' : 'text'} required={item.required && !item.secret} value={variableValues[item.key] ?? ''} onChange={(event) => { const value = event.target.value; setVariableValues((old) => ({ ...old, [item.key]: value })); if (item.secret) setKeyConfirmed(false); }} placeholder={item.secret ? '未修改' : (item.defaultValue || item.key)} /></label>)}</div></div>}{credentialEditable && <label className="field"><span>{kimiKeyAccount ? 'API Key' : '凭据 / API Token'} <small>留空保留原值</small></span><div className="input-with-icon"><KeyRound size={15} /><input type="password" value={credential} onChange={(event) => { setCredential(event.target.value); setKeyConfirmed(false); }} placeholder="需要更换时再输入" /></div></label>}{antigravityManaged && <div className="adapter-note"><ShieldCheck size={15} /><span>该账号的登录态来自本机 Antigravity 桌面版（Windows 凭据管理器），没有可填写的 API Key；如登录已失效，请在 Antigravity 中重新登录。</span></div>}<ProviderUsageConnectionCard account={account} provider={provider} onState={onProviderUsageState} />{testResult && <div className={`draft-test-result ${testResult.ok ? 'ok' : 'fail'}`}><span>{testResult.ok ? '测试通过' : '测试失败'} · {testResult.message}</span></div>}{saveError && <div className="draft-test-result fail"><span>保存失败 · {saveError}</span></div>}{keyChanged && <div className="key-change-confirm"><div className="adapter-note key-change-note"><AlertCircle size={15} /><span>你修改了 API Key / 凭据：若新 Key 与原账号不属于同一个账号，该账号的额度与历史数据可能错乱。若确实换了账号，建议停用当前账号并另建新账号，而不是直接覆盖保存。</span></div><label className="key-change-check"><input type="checkbox" checked={keyConfirmed} onChange={(event) => setKeyConfirmed(event.target.checked)} />我已确认新 API Key 无误（属于同一账号），继续保存</label></div>}<div className="modal-actions"><button type="button" className="outline-button" onClick={onClose}>取消</button><button type="button" className="outline-button" disabled={testing || !name.trim() || (!cliProvider && !accountEndpoint) || !selected.length} onClick={runTest}>{testing ? '测试中…' : '测试'}</button><button className="primary-button" disabled={saving || !selected.length || (keyChanged && !keyConfirmed)}>{saving ? '正在保存' : '保存'}</button></div></form></div>;
 }
 
 function ProviderModalV2({ provider, onClose, onSave }) {
@@ -5034,6 +5034,532 @@ function ClaudeOAuthPanel({ mode = 'import', reloginAccount = null, onExit, onIm
   </>;
 }
 
+// Grok 磁贴点开后的登录方式选择：导入本机 ~/.grok 登录 / 独立设备码登录 xAI（多账号不切 ~/.grok）。
+function GrokEntryChooser({ info, already = false, relogin = false, canOauth = false, onLocal, onDevice, onBack }) {
+  const localUsable = Boolean(info?.ok && (relogin || !already));
+  const localSubtitle = !info?.ok
+    ? '未检测到本机登录（~/.grok/auth.json）'
+    : !relogin && already
+      ? `本机登录（${info.display || '已保存'}）已收录；添加第 2 个号请用下方独立登录`
+      : `已检测到本机登录：${info.display || '已登录'}`;
+  return <>
+    <div className="modal-head"><div><h2>{relogin ? '重新登录 Grok' : '添加 Grok'}<TitleHelp>支持多账号独立监控：独立设备码登录直连 xAI OIDC，无需安装 grok CLI，也不触碰本机 ~/.grok/auth.json。</TitleHelp></h2></div></div>
+    <div className="cli-import-stage kimi-entry-stage">
+      <button type="button" className="kimi-entry-option" disabled={!localUsable} onClick={onLocal}>
+        <span className="kimi-entry-icon"><Monitor size={18} /></span>
+        <span className="kimi-entry-copy"><b>{relogin ? '重新导入本机登录' : '导入本机登录'}</b><small>{localSubtitle}</small></span>
+      </button>
+      {canOauth && <button type="button" className="kimi-entry-option" onClick={onDevice}>
+        <span className="kimi-entry-icon"><KeyRound size={18} /></span>
+        <span className="kimi-entry-copy"><b>{relogin ? '独立设备码登录 xAI 账号' : '独立设备码登录其他 xAI 账号'}</b><small>无需安装 grok CLI，不覆盖 ~/.grok；可复制授权链接到无痕窗口登第 2 个号（推荐）</small></span>
+      </button>}
+      <div className="adapter-note is-info"><ShieldCheck size={15} /><span>xAI 刷新凭据每次续期都会轮换；独立设备码登录会获得与本机 grok CLI 相互独立的刷新链，避免互踢。</span></div>
+    </div>
+    <div className="modal-actions"><button type="button" className="outline-button" onClick={onBack}>{relogin ? '取消' : '返回'}</button></div>
+  </>;
+}
+
+// Grok 独立 xAI 设备码登录面板（RFC 8628）：打开 accounts.x.ai/oauth2/device 完成授权，自动轮询换取独立凭据。
+function GrokDeviceOAuthPanel({ mode = 'import', reloginAccount = null, onExit, onImported, onFinish, onToast = null, exitLabel = '返回' }) {
+  const bridge = window.quotaDesk;
+  const [session, setSession] = useState(null);
+  const [copiedTarget, setCopiedTarget] = useState(''); // '' | 'code' | 'link'
+  const [checking, setChecking] = useState(false);
+  const [draft, setDraft] = useState(() => mode === 'relogin'
+    ? { name: reloginAccount?.name || 'Grok', tags: (reloginAccount?.tags || []).join(', ') }
+    : { name: 'Grok', tags: '' });
+  const sessionRef = useRef(null);
+  sessionRef.current = session;
+  const mountedRef = useRef(true);
+  const runIdRef = useRef(0);
+  const importingRef = useRef(false);
+  const checkingRef = useRef(false);
+  const copyTimerRef = useRef(null);
+  const onImportedRef = useRef(onImported);
+  onImportedRef.current = onImported;
+  const onFinishRef = useRef(onFinish);
+  onFinishRef.current = onFinish;
+
+  const cancelCurrent = useCallback(() => {
+    const key = sessionRef.current?.key;
+    if (key && sessionRef.current?.step !== 'done') {
+      bridge?.cancelGrokLogin?.(key).catch(() => {});
+    }
+  }, [bridge]);
+
+  const start = useCallback(async () => {
+    const runId = ++runIdRef.current;
+    cancelCurrent();
+    importingRef.current = false;
+    checkingRef.current = false;
+    setChecking(false);
+    setCopiedTarget('');
+    setSession({
+      key: null,
+      verificationUri: '',
+      verificationUriComplete: '',
+      userCode: '',
+      intervalMs: 5_000,
+      step: 'authorize',
+      status: 'loading',
+      message: '',
+      display: '',
+    });
+    try {
+      const created = await bridge?.startGrokLogin?.();
+      if (!mountedRef.current || runId !== runIdRef.current) {
+        if (created?.key) bridge?.cancelGrokLogin?.(created.key).catch(() => {});
+        return;
+      }
+      if (!created?.key) throw new Error('创建 xAI 设备码会话失败');
+      setSession({
+        key: created.key,
+        verificationUri: created.verificationUri || 'https://accounts.x.ai/oauth2/device',
+        verificationUriComplete: created.verificationUriComplete || '',
+        userCode: created.userCode || '',
+        intervalMs: Math.max(3_000, Number(created.intervalMs) || 5_000),
+        step: 'authorize',
+        status: 'ready',
+        message: '',
+        display: '',
+      });
+    } catch (startError) {
+      if (!mountedRef.current || runId !== runIdRef.current) return;
+      setSession((old) => ({ ...(old || {}), key: null, step: 'authorize', status: 'error', message: startError?.message || '请求 xAI 设备码失败' }));
+    }
+  }, [bridge, cancelCurrent]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    start();
+    return () => {
+      mountedRef.current = false;
+      runIdRef.current += 1;
+      if (copyTimerRef.current) { clearTimeout(copyTimerRef.current); copyTimerRef.current = null; }
+      cancelCurrent();
+    };
+  }, [start, cancelCurrent]);
+
+  // 自动轮询 xAI token endpoint（遵循服务端 interval 与 slow_down 退避）
+  useEffect(() => {
+    if (!session?.key || session.step !== 'authorize' || session.status !== 'ready') return undefined;
+    let active = true;
+    let timer = null;
+    const key = session.key;
+    let gap = Math.max(3_000, Number(session.intervalMs) || 5_000);
+    const tick = () => {
+      if (!active) return;
+      timer = setTimeout(async () => {
+        if (!active) return;
+        try {
+          const polled = await bridge?.pollGrokLogin?.(key);
+          if (!active || !mountedRef.current || sessionRef.current?.key !== key) return;
+          if (polled?.status === 'success') {
+            setSession((old) => ({ ...old, step: 'configure', status: 'confirmed', display: polled.display || '', message: '' }));
+            return;
+          }
+          if (polled?.status === 'expired') {
+            setSession((old) => ({ ...old, key: null, status: 'expired', message: '设备码已过期，请刷新重试' }));
+            return;
+          }
+          if (polled?.status === 'failed') {
+            setSession((old) => ({ ...old, key: null, status: 'error', message: polled.error || 'xAI 设备码授权失败，请重试' }));
+            return;
+          }
+          if (polled?.status === 'canceled') return;
+          if (Number(polled?.intervalMs) > gap) gap = Math.min(30_000, Number(polled.intervalMs));
+          if (polled?.error) setSession((old) => ({ ...old, message: String(polled.error) }));
+        } catch (pollError) {
+          if (active && mountedRef.current && sessionRef.current?.key === key) {
+            setSession((old) => ({ ...old, message: pollError?.message || '轮询异常，正在重试' }));
+          }
+        }
+        tick();
+      }, gap);
+    };
+    tick();
+    return () => { active = false; if (timer) clearTimeout(timer); };
+  }, [session?.key, session?.step, session?.status, session?.intervalMs, bridge]);
+
+  const checkNow = async () => {
+    if (checkingRef.current || !session?.key || session.step !== 'authorize') return;
+    const runId = runIdRef.current;
+    const key = session.key;
+    checkingRef.current = true;
+    setChecking(true);
+    try {
+      const polled = await bridge?.pollGrokLogin?.(key);
+      if (!mountedRef.current || runId !== runIdRef.current || sessionRef.current?.key !== key) return;
+      if (polled?.status === 'success') {
+        setSession((old) => ({ ...old, step: 'configure', status: 'confirmed', display: polled.display || '', message: '' }));
+      } else if (polled?.status === 'expired') {
+        setSession((old) => ({ ...old, key: null, status: 'expired', message: '设备码已过期，请刷新重试' }));
+      } else if (polled?.status === 'failed') {
+        setSession((old) => ({ ...old, key: null, status: 'error', message: polled.error || 'xAI 授权失败' }));
+      } else if (polled?.status !== 'canceled') {
+        onToast?.({ id: Date.now(), ok: false, message: polled?.error ? `检测失败：${polled.error}` : 'xAI 显示该设备码尚未完成授权，请先在浏览器确认' });
+      }
+    } catch (pollError) {
+      if (mountedRef.current && runId === runIdRef.current && sessionRef.current?.key === key) {
+        onToast?.({ id: Date.now(), ok: false, message: pollError?.message || '检测失败' });
+      }
+    } finally {
+      if (runId === runIdRef.current) {
+        checkingRef.current = false;
+        if (mountedRef.current) setChecking(false);
+      }
+    }
+  };
+
+  const confirm = async () => {
+    if (importingRef.current || !session?.key) return;
+    const runId = runIdRef.current;
+    const key = session.key;
+    importingRef.current = true;
+    setSession((old) => ({ ...old, status: 'importing', message: '' }));
+    try {
+      const imported = await bridge?.importGrokLogin?.(key, {
+        ...(mode === 'relogin' ? { accountId: reloginAccount?.id } : {}),
+        name: String(draft.name || '').trim(),
+        tags: String(draft.tags || '').split(',').map((tag) => tag.trim()).filter(Boolean),
+      });
+      if (!mountedRef.current || runId !== runIdRef.current || sessionRef.current?.key !== key) return;
+      if (imported?.duplicate) {
+        importingRef.current = false;
+        setSession((old) => ({ ...old, key: null, status: 'error', message: `该 Grok 账号已收录在账号「${imported.name}」中，请换一个账号重新登录` }));
+        return;
+      }
+      if (sessionRef.current) sessionRef.current = { ...sessionRef.current, step: 'done', status: 'done' };
+      setSession((old) => ({ ...old, step: 'done', status: 'done' }));
+      onImportedRef.current?.('grok', imported);
+      onFinishRef.current?.();
+    } catch (importError) {
+      if (!mountedRef.current || runId !== runIdRef.current || sessionRef.current?.key !== key) return;
+      importingRef.current = false;
+      setSession((old) => ({ ...old, status: 'error', message: importError?.message || '导入失败，请重试' }));
+    }
+  };
+
+  const copyText = (value, target) => {
+    if (!value) return;
+    navigator.clipboard?.writeText?.(value).catch(() => {});
+    setCopiedTarget(target);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => { if (mountedRef.current) setCopiedTarget(''); }, 1800);
+  };
+
+  const step = session?.step || 'authorize';
+  const status = session?.status || 'loading';
+  const stale = ['expired', 'error'].includes(status);
+  const openUrl = session?.verificationUriComplete || session?.verificationUri || '';
+
+  return <>
+    <div className="modal-head"><div><h2>{mode === 'relogin' ? '重新登录 Grok' : 'Grok 独立设备码登录'}<TitleHelp>直连 xAI 官方 OIDC 设备码授权，不依赖本机 grok CLI，也不会修改 ~/.grok/auth.json。</TitleHelp></h2></div></div>
+    {step === 'authorize'
+      ? <div className="copilot-device-stage">
+        {status === 'loading'
+          ? <div className="settings-empty agy-oauth-loading"><RefreshCw size={15} className="spinning" /><span>正在向 xAI 请求设备码…</span></div>
+          : <>
+            <div className={`copilot-code-frame ${stale ? 'stale' : ''}`} role="button" tabIndex={0} title="点击复制设备码" aria-label="复制设备码" onClick={() => copyText(session?.userCode, 'code')} onKeyDown={(event) => { if (event.key === 'Enter') copyText(session?.userCode, 'code'); }}>
+              <small>{copiedTarget === 'code' ? '已复制设备码' : '设备码（点击复制）'}</small>
+              <b>{session?.userCode || '····-····'}</b>
+            </div>
+            {stale
+              ? <div className="copilot-stage-actions">
+                <button type="button" className="primary-button copilot-open-button" onClick={start}><RefreshCw size={13} /> 刷新设备码</button>
+              </div>
+              : <div className="copilot-stage-actions">
+                <button type="button" className="primary-button copilot-open-button" onClick={() => { if (openUrl) bridge?.openExternal?.(openUrl); }}><ExternalLink size={13} /> 打开 xAI 授权页</button>
+                <button type="button" className="outline-button" onClick={() => copyText(openUrl, 'link')}><Copy size={13} /> {copiedTarget === 'link' ? '已复制链接' : '复制授权链接'}</button>
+                <button type="button" className="outline-button" disabled={checking} onClick={checkNow}>{checking ? '检测中…' : '我已授权'}</button>
+              </div>}
+            <small className={`kimi-qr-status ${stale ? 'fail' : ''}`}>{session?.message || '添加第 2 个号时建议复制授权链接到无痕窗口打开；确认设备码并批准后将自动继续'}</small>
+          </>}
+      </div>
+      : <div className="kimi-qr-configure">
+        <div className="kimi-qr-ok">
+          <span className="kimi-qr-done-icon"><Check size={18} /></span>
+          <div><b>xAI 授权成功</b>{session?.display && <small>标识：{session.display}</small>}</div>
+        </div>
+        {status === 'error' && <div className="adapter-note update-error"><AlertCircle size={15} /><span>{session?.message}</span></div>}
+        {status === 'importing' && <div className="adapter-note is-info"><RefreshCw size={15} className="spinning" /><span>正在保存快照并刷新额度，请稍候…</span></div>}
+        <div className="form-grid">
+          <label className="field"><span>账号名 <small>留空则用渠道名</small></span><input value={draft.name} onChange={(event) => setDraft((old) => ({ ...old, name: event.target.value }))} placeholder="Grok" disabled={status === 'importing'} /></label>
+          <label className="field"><span>标签 <small>逗号分隔，可留空</small></span><input value={draft.tags} onChange={(event) => setDraft((old) => ({ ...old, tags: event.target.value }))} placeholder="可留空，多个用逗号分隔" disabled={status === 'importing'} /></label>
+        </div>
+      </div>}
+    <div className="modal-actions">
+      {step === 'authorize'
+        ? <button type="button" className="outline-button" onClick={() => { cancelCurrent(); onExit(); }}>{exitLabel}</button>
+        : <>
+          <button type="button" className="outline-button" disabled={status === 'importing'} onClick={start}><RefreshCw size={13} /> 重新登录</button>
+          <button type="button" className="primary-button" disabled={status === 'importing' || status === 'error'} onClick={confirm}>{status === 'importing' ? '正在导入…' : '完成'}</button>
+        </>}
+    </div>
+  </>;
+}
+
+// Grok Bot 磁贴点开后的登录方式选择：导入本机客户端登录 / 独立浏览器 PKCE 登录（零客户端依赖）。
+function GrokBotEntryChooser({ info, already = false, relogin = false, canOauth = false, onLocal, onOauth, onBack }) {
+  const localUsable = Boolean(info?.ok && (relogin || !already));
+  const localSubtitle = !info?.ok
+    ? '未检测到本机 Grok Bot 客户端登录'
+    : !relogin && already
+      ? `本机登录（${info.display || '已保存'}）已收录；添加第 2 个号请用下方独立登录`
+      : `已检测到本机登录：${info.display || '已登录'}`;
+  return <>
+    <div className="modal-head"><div><h2>{relogin ? '重新登录 Grok Bot' : '添加 Grok Bot'}<TitleHelp>支持多账号独立监控：独立浏览器登录走官方 loginDeepControl PKCE 授权，无需安装或切换本机 Grok Bot 客户端。</TitleHelp></h2></div></div>
+    <div className="cli-import-stage kimi-entry-stage">
+      <button type="button" className="kimi-entry-option" disabled={!localUsable} onClick={onLocal}>
+        <span className="kimi-entry-icon"><Monitor size={18} /></span>
+        <span className="kimi-entry-copy"><b>{relogin ? '重新导入本机客户端登录' : '导入本机客户端登录'}</b><small>{localSubtitle}</small></span>
+      </button>
+      {canOauth && <button type="button" className="kimi-entry-option" onClick={onOauth}>
+        <span className="kimi-entry-icon"><Globe size={18} /></span>
+        <span className="kimi-entry-copy"><b>{relogin ? '独立浏览器登录 Grok Bot' : '独立浏览器登录其他 Grok Bot 账号'}</b><small>无需安装客户端、不修改本地存储；可复制链接到无痕窗口登第 2 个号（推荐）</small></span>
+      </button>}
+      <div className="adapter-note is-info"><ShieldCheck size={15} /><span>独立登录为每个账号生成独立会话与 machine_id，不干扰本机 Grok Bot 客户端；网页批准后自动完成，无需回跳客户端。</span></div>
+    </div>
+    <div className="modal-actions"><button type="button" className="outline-button" onClick={onBack}>{relogin ? '取消' : '返回'}</button></div>
+  </>;
+}
+
+// Grok Bot 独立 PKCE 登录面板：浏览器打开 cursor.com/loginDeepControl（redirectTarget=sand），后台轮询 api2.cursor.sh/auth/poll。
+function GrokBotOAuthPanel({ mode = 'import', reloginAccount = null, onExit, onImported, onFinish, onToast = null, exitLabel = '返回' }) {
+  const bridge = window.quotaDesk;
+  const [session, setSession] = useState(null);
+  const [copied, setCopied] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [draft, setDraft] = useState(() => mode === 'relogin'
+    ? { name: reloginAccount?.name || 'Grok Bot', tags: (reloginAccount?.tags || []).join(', ') }
+    : { name: 'Grok Bot', tags: '' });
+  const sessionRef = useRef(null);
+  sessionRef.current = session;
+  const mountedRef = useRef(true);
+  const runIdRef = useRef(0);
+  const importingRef = useRef(false);
+  const checkingRef = useRef(false);
+  const copyTimerRef = useRef(null);
+  const onImportedRef = useRef(onImported);
+  onImportedRef.current = onImported;
+  const onFinishRef = useRef(onFinish);
+  onFinishRef.current = onFinish;
+
+  const cancelCurrent = useCallback(() => {
+    const key = sessionRef.current?.key;
+    if (key && sessionRef.current?.step !== 'done') {
+      bridge?.cancelGrokBotLogin?.(key).catch(() => {});
+    }
+  }, [bridge]);
+
+  const start = useCallback(async () => {
+    const runId = ++runIdRef.current;
+    cancelCurrent();
+    importingRef.current = false;
+    checkingRef.current = false;
+    setChecking(false);
+    setCopied(false);
+    setSession({
+      key: null,
+      url: '',
+      intervalMs: 2_000,
+      step: 'authorize',
+      status: 'loading',
+      message: '',
+      display: '',
+    });
+    try {
+      const created = await bridge?.startGrokBotLogin?.();
+      if (!mountedRef.current || runId !== runIdRef.current) {
+        if (created?.key) bridge?.cancelGrokBotLogin?.(created.key).catch(() => {});
+        return;
+      }
+      if (!created?.key || !created?.url) throw new Error('创建 Grok Bot 登录会话失败');
+      setSession({
+        key: created.key,
+        url: created.url,
+        intervalMs: Math.max(1_500, Number(created.intervalMs) || 2_000),
+        step: 'authorize',
+        status: 'ready',
+        message: '',
+        display: '',
+      });
+    } catch (startError) {
+      if (!mountedRef.current || runId !== runIdRef.current) return;
+      setSession((old) => ({ ...(old || {}), key: null, url: '', step: 'authorize', status: 'error', message: startError?.message || '启动 Grok Bot 独立登录失败' }));
+    }
+  }, [bridge, cancelCurrent]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    start();
+    return () => {
+      mountedRef.current = false;
+      runIdRef.current += 1;
+      if (copyTimerRef.current) { clearTimeout(copyTimerRef.current); copyTimerRef.current = null; }
+      cancelCurrent();
+    };
+  }, [start, cancelCurrent]);
+
+  // 自动轮询 api2.cursor.sh/auth/poll：浏览器批准后自动进入配置步骤
+  useEffect(() => {
+    if (!session?.key || session.step !== 'authorize' || session.status !== 'ready') return undefined;
+    let active = true;
+    let timer = null;
+    const key = session.key;
+    const gap = Math.max(1_500, Number(session.intervalMs) || 2_000);
+    const tick = () => {
+      if (!active) return;
+      timer = setTimeout(async () => {
+        if (!active) return;
+        try {
+          const polled = await bridge?.pollGrokBotLogin?.(key);
+          if (!active || !mountedRef.current || sessionRef.current?.key !== key) return;
+          if (polled?.status === 'success') {
+            setSession((old) => ({ ...old, step: 'configure', status: 'confirmed', display: polled.display || '', message: '' }));
+            return;
+          }
+          if (polled?.status === 'expired') {
+            setSession((old) => ({ ...old, key: null, status: 'expired', message: '登录链接已过期，请重新获取' }));
+            return;
+          }
+          if (polled?.status === 'failed') {
+            setSession((old) => ({ ...old, key: null, status: 'error', message: polled.error || 'Grok Bot 登录失败，请重试' }));
+            return;
+          }
+          if (polled?.status === 'canceled') return;
+          if (polled?.error) setSession((old) => ({ ...old, message: String(polled.error) }));
+        } catch (pollError) {
+          if (active && mountedRef.current && sessionRef.current?.key === key) {
+            setSession((old) => ({ ...old, message: pollError?.message || '轮询异常，正在重试' }));
+          }
+        }
+        tick();
+      }, gap);
+    };
+    tick();
+    return () => { active = false; if (timer) clearTimeout(timer); };
+  }, [session?.key, session?.step, session?.status, session?.intervalMs, bridge]);
+
+  const checkNow = async () => {
+    if (checkingRef.current || !session?.key || session.step !== 'authorize') return;
+    const runId = runIdRef.current;
+    const key = session.key;
+    checkingRef.current = true;
+    setChecking(true);
+    try {
+      const polled = await bridge?.pollGrokBotLogin?.(key);
+      if (!mountedRef.current || runId !== runIdRef.current || sessionRef.current?.key !== key) return;
+      if (polled?.status === 'success') {
+        setSession((old) => ({ ...old, step: 'configure', status: 'confirmed', display: polled.display || '', message: '' }));
+      } else if (polled?.status === 'expired') {
+        setSession((old) => ({ ...old, key: null, status: 'expired', message: '登录链接已过期，请重新获取' }));
+      } else if (polled?.status === 'failed') {
+        setSession((old) => ({ ...old, key: null, status: 'error', message: polled.error || 'Grok Bot 登录失败' }));
+      } else if (polled?.status !== 'canceled') {
+        onToast?.({ id: Date.now(), ok: false, message: polled?.error ? `检测失败：${polled.error}` : '服务端尚未收到授权，请先在浏览器页面点击批准登录' });
+      }
+    } catch (pollError) {
+      if (mountedRef.current && runId === runIdRef.current && sessionRef.current?.key === key) {
+        onToast?.({ id: Date.now(), ok: false, message: pollError?.message || '检测失败' });
+      }
+    } finally {
+      if (runId === runIdRef.current) {
+        checkingRef.current = false;
+        if (mountedRef.current) setChecking(false);
+      }
+    }
+  };
+
+  const confirm = async () => {
+    if (importingRef.current || !session?.key) return;
+    const runId = runIdRef.current;
+    const key = session.key;
+    importingRef.current = true;
+    setSession((old) => ({ ...old, status: 'importing', message: '' }));
+    try {
+      const imported = await bridge?.importGrokBotLogin?.(key, {
+        ...(mode === 'relogin' ? { accountId: reloginAccount?.id } : {}),
+        name: String(draft.name || '').trim(),
+        tags: String(draft.tags || '').split(',').map((tag) => tag.trim()).filter(Boolean),
+      });
+      if (!mountedRef.current || runId !== runIdRef.current || sessionRef.current?.key !== key) return;
+      if (imported?.duplicate) {
+        importingRef.current = false;
+        setSession((old) => ({ ...old, key: null, status: 'error', message: `该 Grok Bot 账号已收录在账号「${imported.name}」中，请换一个账号重新登录` }));
+        return;
+      }
+      if (sessionRef.current) sessionRef.current = { ...sessionRef.current, step: 'done', status: 'done' };
+      setSession((old) => ({ ...old, step: 'done', status: 'done' }));
+      onImportedRef.current?.('grokbot', imported);
+      onFinishRef.current?.();
+    } catch (importError) {
+      if (!mountedRef.current || runId !== runIdRef.current || sessionRef.current?.key !== key) return;
+      importingRef.current = false;
+      setSession((old) => ({ ...old, status: 'error', message: importError?.message || '导入失败，请重试' }));
+    }
+  };
+
+  const copyLink = () => {
+    if (!session?.url) return;
+    navigator.clipboard?.writeText?.(session.url).catch(() => {});
+    setCopied(true);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => { if (mountedRef.current) setCopied(false); }, 1800);
+  };
+
+  const step = session?.step || 'authorize';
+  const status = session?.status || 'loading';
+  const stale = ['expired', 'error'].includes(status);
+
+  return <>
+    <div className="modal-head"><div><h2>{mode === 'relogin' ? '重新登录 Grok Bot' : 'Grok Bot 独立浏览器登录'}<TitleHelp>通过官方 loginDeepControl PKCE 授权换取独立会话，无需安装 Grok Bot 客户端，也不监听本地端口。</TitleHelp></h2></div></div>
+    {step === 'authorize'
+      ? <div className="cli-import-stage agy-oauth-stage">
+        {status === 'loading'
+          ? <div className="settings-empty agy-oauth-loading"><RefreshCw size={15} className="spinning" /><span>正在生成 Grok Bot 独立登录链接…</span></div>
+          : <>
+            {session?.url && <div className="agy-oauth-card">
+              <div className="agy-oauth-card-copy">
+                <b>在浏览器中登录并批准 Grok Bot 授权</b>
+                <small>添加第 2 个号时建议点击「复制链接」到无痕窗口打开；网页点批准后将自动继续（若弹出「打开 Grok Bot」提示无需点击）。</small>
+              </div>
+              <div className="agy-oauth-actions">
+                <button type="button" className="primary-button" disabled={stale} onClick={() => bridge?.openExternal?.(session.url)}><ExternalLink size={13} /> 打开登录页</button>
+                <button type="button" className="outline-button" disabled={stale} onClick={copyLink}><Copy size={13} /> {copied ? '已复制' : '复制链接'}</button>
+                <button type="button" className="outline-button" disabled={stale || checking} onClick={checkNow}>{checking ? '检测中…' : '我已批准'}</button>
+              </div>
+            </div>}
+            {!stale && <div className="adapter-note is-info"><RefreshCw size={15} className="spinning" /><span>{session?.message || '等待你在浏览器中完成登录并批准授权…'}</span></div>}
+            {stale && session?.message && <div className="adapter-note update-error"><AlertCircle size={15} /><span>{session.message}</span></div>}
+          </>}
+      </div>
+      : <div className="kimi-qr-configure">
+        <div className="kimi-qr-ok">
+          <span className="kimi-qr-done-icon"><Check size={18} /></span>
+          <div><b>Grok Bot 授权成功</b>{session?.display && <small>标识：{session.display}</small>}</div>
+        </div>
+        {status === 'error' && <div className="adapter-note update-error"><AlertCircle size={15} /><span>{session?.message}</span></div>}
+        {status === 'importing' && <div className="adapter-note is-info"><RefreshCw size={15} className="spinning" /><span>正在保存快照并刷新额度，请稍候…</span></div>}
+        <div className="form-grid">
+          <label className="field"><span>账号名 <small>留空则用渠道名</small></span><input value={draft.name} onChange={(event) => setDraft((old) => ({ ...old, name: event.target.value }))} placeholder="Grok Bot" disabled={status === 'importing'} /></label>
+          <label className="field"><span>标签 <small>逗号分隔，可留空</small></span><input value={draft.tags} onChange={(event) => setDraft((old) => ({ ...old, tags: event.target.value }))} placeholder="可留空，多个用逗号分隔" disabled={status === 'importing'} /></label>
+        </div>
+      </div>}
+    <div className="modal-actions">
+      {step === 'authorize'
+        ? <>
+          <button type="button" className="outline-button" onClick={() => { cancelCurrent(); onExit(); }}>{exitLabel}</button>
+          {(stale || !session?.key) && status !== 'loading' && <button type="button" className="primary-button" onClick={start}><RefreshCw size={13} /> 重新获取链接</button>}
+        </>
+        : <>
+          <button type="button" className="outline-button" disabled={status === 'importing'} onClick={start}><RefreshCw size={13} /> 重新登录</button>
+          <button type="button" className="primary-button" disabled={status === 'importing' || status === 'error'} onClick={confirm}>{status === 'importing' ? '正在导入…' : '完成'}</button>
+        </>}
+    </div>
+  </>;
+}
+
 function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClose, onImported, onSaveAccount, onTestDraft, onToast = null, providerOrder = null, onReorderProviders = null }) {
   const bridge = window.quotaDesk;
   const [logins, setLogins] = useState(null);
@@ -5042,10 +5568,12 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
   const [imported, setImported] = useState({});
   // Kimi 订阅：同一个弹窗内切换视图（列表 ↔ 登录方式选择 ↔ 扫码 / API Key 表单），窗口尺寸恒定不变
   const [kimiEntry, setKimiEntry] = useState(null); // null | 'choose' | 'qr' | 'apikey'
-  // Antigravity / Codex / Claude：支持本机登录导入 + 独立 OAuth 登录（多账号不切本机 CLI）
+  // Antigravity / Codex / Claude / Grok / Grok Bot：支持本机登录导入 + 独立 OAuth 登录（多账号不切本机 CLI / 客户端）
   const [antigravityEntry, setAntigravityEntry] = useState(() => (reloginAccount?.providerId === 'antigravity' ? 'choose' : null)); // null | 'choose' | 'oauth'
   const [codexEntry, setCodexEntry] = useState(() => (reloginAccount?.providerId === 'codex' && bridge?.startCodexLogin ? 'choose' : null)); // null | 'choose' | 'browser' | 'device'
   const [claudeEntry, setClaudeEntry] = useState(() => (reloginAccount?.providerId === 'claude' && bridge?.startClaudeLogin ? 'choose' : null)); // null | 'choose' | 'oauth'
+  const [grokEntry, setGrokEntry] = useState(() => (reloginAccount?.providerId === 'grok' && bridge?.startGrokLogin ? 'choose' : null)); // null | 'choose' | 'device'
+  const [grokBotEntry, setGrokBotEntry] = useState(() => (reloginAccount?.providerId === 'grokbot' && bridge?.startGrokBotLogin ? 'choose' : null)); // null | 'choose' | 'oauth'
   const [mimoLoginOpen, setMimoLoginOpen] = useState(false);
   // GitHub Copilot 设备码：与 Kimi 同一模式，列表只是入口，点击进入授权视图（同窗口）
   const [copilotOpen, setCopilotOpen] = useState(false);
@@ -5054,6 +5582,8 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
     reloginAccount.providerId === 'antigravity'
     || (reloginAccount.providerId === 'codex' && bridge?.startCodexLogin)
     || (reloginAccount.providerId === 'claude' && bridge?.startClaudeLogin)
+    || (reloginAccount.providerId === 'grok' && bridge?.startGrokLogin)
+    || (reloginAccount.providerId === 'grokbot' && bridge?.startGrokBotLogin)
   );
   const reloginKind = reloginAccount && !reloginUsesChooser
     ? (CLI_LOGIN_KINDS.find((channel) => channel.providerId === reloginAccount.providerId)?.kind || null)
@@ -5257,6 +5787,50 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
           onImported('claude', result);
         }}
       />
+      : grokEntry === 'choose'
+      ? <GrokEntryChooser
+        info={(logins || {}).grok || { ok: false }}
+        already={collected.has(`grok|${(logins || {}).grok?.fingerprint}`)}
+        relogin={reloginAccount?.providerId === 'grok'}
+        canOauth={Boolean(bridge?.startGrokLogin)}
+        onLocal={() => { setError(''); setGrokEntry(null); setSelectedKind('grok'); }}
+        onDevice={() => { setError(''); setGrokEntry('device'); }}
+        onBack={() => (reloginAccount?.providerId === 'grok' ? onClose() : setGrokEntry(null))}
+      />
+      : grokEntry === 'device'
+      ? <GrokDeviceOAuthPanel
+        mode={reloginAccount?.providerId === 'grok' ? 'relogin' : 'import'}
+        reloginAccount={reloginAccount?.providerId === 'grok' ? reloginAccount : null}
+        exitLabel="返回"
+        onExit={() => setGrokEntry('choose')}
+        onFinish={() => { setGrokEntry(null); if (reloginAccount?.providerId === 'grok') onClose(); }}
+        onToast={onToast}
+        onImported={(_kind, result) => {
+          onImported('grok', result);
+        }}
+      />
+      : grokBotEntry === 'choose'
+      ? <GrokBotEntryChooser
+        info={(logins || {}).grokbot || { ok: false }}
+        already={collected.has(`grokbot|${(logins || {}).grokbot?.fingerprint}`)}
+        relogin={reloginAccount?.providerId === 'grokbot'}
+        canOauth={Boolean(bridge?.startGrokBotLogin)}
+        onLocal={() => { setError(''); setGrokBotEntry(null); setSelectedKind('grokbot'); }}
+        onOauth={() => { setError(''); setGrokBotEntry('oauth'); }}
+        onBack={() => (reloginAccount?.providerId === 'grokbot' ? onClose() : setGrokBotEntry(null))}
+      />
+      : grokBotEntry === 'oauth'
+      ? <GrokBotOAuthPanel
+        mode={reloginAccount?.providerId === 'grokbot' ? 'relogin' : 'import'}
+        reloginAccount={reloginAccount?.providerId === 'grokbot' ? reloginAccount : null}
+        exitLabel="返回"
+        onExit={() => setGrokBotEntry('choose')}
+        onFinish={() => { setGrokBotEntry(null); if (reloginAccount?.providerId === 'grokbot') onClose(); }}
+        onToast={onToast}
+        onImported={(_kind, result) => {
+          onImported('grokbot', result);
+        }}
+      />
       : mimoLoginOpen
       ? <MimoBrowserLoginPanel mode="import" exitLabel="返回" onExit={() => setMimoLoginOpen(false)} onFinish={() => setMimoLoginOpen(false)} onImported={(_kind, result) => {
         setImported((old) => ({ ...old, mimo: true }));
@@ -5305,7 +5879,7 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
                 </div>
               </div>
               <div className="modal-actions">
-                <button type="button" className="outline-button" disabled={busy} onClick={() => { setError(''); if (channel.kind === 'antigravity') { setSelectedKind(null); setAntigravityEntry('choose'); } else if (channel.kind === 'codex' && bridge?.startCodexLogin) { setSelectedKind(null); setCodexEntry('choose'); } else if (channel.kind === 'claude' && bridge?.startClaudeLogin) { setSelectedKind(null); setClaudeEntry('choose'); } else if (reloginChannel) onClose(); else setSelectedKind(null); }}>{(channel.kind === 'antigravity' || (channel.kind === 'codex' && bridge?.startCodexLogin) || (channel.kind === 'claude' && bridge?.startClaudeLogin)) ? '返回' : (reloginChannel ? '取消' : '返回')}</button>
+                <button type="button" className="outline-button" disabled={busy} onClick={() => { setError(''); if (channel.kind === 'antigravity') { setSelectedKind(null); setAntigravityEntry('choose'); } else if (channel.kind === 'codex' && bridge?.startCodexLogin) { setSelectedKind(null); setCodexEntry('choose'); } else if (channel.kind === 'claude' && bridge?.startClaudeLogin) { setSelectedKind(null); setClaudeEntry('choose'); } else if (channel.kind === 'grok' && bridge?.startGrokLogin) { setSelectedKind(null); setGrokEntry('choose'); } else if (channel.kind === 'grokbot' && bridge?.startGrokBotLogin) { setSelectedKind(null); setGrokBotEntry('choose'); } else if (reloginChannel) onClose(); else setSelectedKind(null); }}>{(channel.kind === 'antigravity' || (channel.kind === 'codex' && bridge?.startCodexLogin) || (channel.kind === 'claude' && bridge?.startClaudeLogin) || (channel.kind === 'grok' && bridge?.startGrokLogin) || (channel.kind === 'grokbot' && bridge?.startGrokBotLogin)) ? '返回' : (reloginChannel ? '取消' : '返回')}</button>
                 <button type="button" className="primary-button" disabled={detecting || !info.ok || busy} onClick={() => importOne(channel, draft)}>{busy ? '正在导入…' : (reloginChannel ? '重新导入' : '完成导入')}</button>
               </div>
             </>;
@@ -5377,6 +5951,26 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
                   : `${channel.name} · 已检测到本机登录（${info.display || '已登录'}），点击导入或独立登录多账号`)
                 : `${channel.name} · 点击通过 claude CLI 独立登录 Claude 账号（不覆盖本机登录）`;
               return <button key={channel.kind} type="button" {...tileProps} title={title} aria-label={title} onClick={() => { if (!dragMovedRef.current) { setError(''); setClaudeEntry('choose'); } }}>
+                <Logo provider={provider} interactive={false} />
+              </button>;
+            }
+            if (channel.kind === 'grok' && bridge?.startGrokLogin) {
+              const title = info.ok
+                ? (already
+                  ? `${channel.name} · 本机登录（${info.display || '已保存'}）已收录，点击可独立设备码登录第 2 个 xAI 账号`
+                  : `${channel.name} · 已检测到本机登录（${info.display || '已登录'}），点击导入或独立设备码登录多账号`)
+                : `${channel.name} · 点击通过 xAI 设备码独立登录（无需本机 grok CLI）`;
+              return <button key={channel.kind} type="button" {...tileProps} title={title} aria-label={title} onClick={() => { if (!dragMovedRef.current) { setError(''); setGrokEntry('choose'); } }}>
+                <Logo provider={provider} interactive={false} />
+              </button>;
+            }
+            if (channel.kind === 'grokbot' && bridge?.startGrokBotLogin) {
+              const title = info.ok
+                ? (already
+                  ? `${channel.name} · 本机登录（${info.display || '已保存'}）已收录，点击可独立浏览器登录第 2 个 Grok Bot 账号`
+                  : `${channel.name} · 已检测到本机登录（${info.display || '已登录'}），点击导入或独立浏览器登录多账号`)
+                : `${channel.name} · 点击独立浏览器登录 Grok Bot 账号（无需安装客户端）`;
+              return <button key={channel.kind} type="button" {...tileProps} title={title} aria-label={title} onClick={() => { if (!dragMovedRef.current) { setError(''); setGrokBotEntry('choose'); } }}>
                 <Logo provider={provider} interactive={false} />
               </button>;
             }

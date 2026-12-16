@@ -648,24 +648,28 @@ async function queryGrokBotUsage(fetcher, meter, timeoutMs = DEFAULT_TIMEOUT_MS,
     source: resolved.source,
     fetcher,
     timeoutMs,
-    buildRequest: (auth) => ({
-      url: GROKBOT_USAGE_URL,
-      init: {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${auth.access_token}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'connect-protocol-version': '1',
-          'x-cursor-checksum': grokBotChecksum(auth.machine_id),
-          'x-cursor-client-type': 'sand',
-          'x-cursor-client-version': '0.18.0',
-          'x-sand-box-namespace': 'prod',
-          'x-ghost-mode': 'true',
+    buildRequest: (auth) => {
+      const teamId = auth?.team_id !== undefined && auth?.team_id !== null ? String(auth.team_id).trim() : '';
+      return {
+        url: GROKBOT_USAGE_URL,
+        init: {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${auth.access_token}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'connect-protocol-version': '1',
+            'x-cursor-checksum': grokBotChecksum(auth.machine_id),
+            'x-cursor-client-type': 'sand',
+            'x-cursor-client-version': '0.18.0',
+            'x-sand-box-namespace': 'prod',
+            'x-ghost-mode': 'true',
+            ...(teamId && teamId !== '0' ? { 'x-cursor-team-id': teamId } : {}),
+          },
+          body: '{}',
         },
-        body: '{}',
-      },
-    }),
+      };
+    },
     onAuthUpdate: ctx.onAuthUpdate,
   });
   if (response.status === 401 || response.status === 403) throw reauthRequiredError('Grok Bot 凭据被拒绝（自动续期后仍无效），请重新登录该账号并再次「导入订阅登录」');

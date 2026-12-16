@@ -84,12 +84,18 @@ const { CLI_KINDS, SNAPSHOT_KEY, readLiveAuth, cliIdentity, resolveCliAuth, auth
 const { startAntigravityCliLogin, sweepStaleUsageHomes, clearAntigravitySignInHold, proxyConfigFromElectronResolved } = require('./antigravity-cli.cjs');
 const { startCodexBrowserLogin, startCodexDeviceLogin } = require('./codex-login.cjs');
 const { startClaudeCliLogin, sweepStaleClaudeLoginDirs } = require('./claude-cli-login.cjs');
+const { startGrokDeviceLogin } = require('./grok-login.cjs');
+const { startGrokBotLogin } = require('./grokbot-login.cjs');
 // Antigravity 独立登录（agy acp --login）会话：key → { url, finish, cancel, auth?, display?, fingerprint?, createdAt }
 const antigravityPendingLogins = new Map();
 // Codex 独立登录（浏览器 PKCE / 设备码）会话：key → { mode, url?, verificationUri?, userCode?, poll, submitCallback?, getAuth, cancel, cancelSync, auth?, createdAt }
 const codexPendingLogins = new Map();
 // Claude Code 独立登录（隔离 CLAUDE_CONFIG_DIR + claude auth login --claudeai）会话
 const claudePendingLogins = new Map();
+// Grok（xAI）独立设备码登录会话：key → { mode, verificationUri, verificationUriComplete, userCode, intervalMs, poll, getAuth, cancel, cancelSync, auth?, createdAt }
+const grokPendingLogins = new Map();
+// Grok Bot 独立 PKCE 登录会话：key → { mode, url, intervalMs, poll, getAuth, cancel, cancelSync, auth?, createdAt }
+const grokBotPendingLogins = new Map();
 const { nextResetAlignedAt, dueResetAlignedAccounts } = require('./reset-aligned.cjs');
 const {
   fetchDeepSeekUsage,
@@ -2442,7 +2448,7 @@ function registerIpc() {
     const claudeLiveExpiryMs = kind === 'claude' ? claudeRefreshExpiryMs(auth) : null;
     const liveAuthMeta = kind === 'claude'
       ? { cliAuthIsolated: false, cliAuthExpiresAt: claudeLiveExpiryMs ? new Date(claudeLiveExpiryMs).toISOString() : null }
-      : kind === 'codex'
+      : ['codex', 'grok', 'grokbot'].includes(kind)
         ? { cliAuthIsolated: false }
         : {};
     const reloginId = String(options?.accountId || '').trim();
@@ -2965,6 +2971,108 @@ function registerIpc() {
     if (entry?.cancel) entry.cancel().catch(() => {});
     if (!auth) throw new Error('授权会话已失效，请重新发起 Claude 登录');
     return commitIsolatedCliLogin('claude', auth, options);
+  });
+
+  // ── Grok（xAI）独立设备码登录（RFC 8628，零 CLI 依赖、不碰 ~/.grok/auth.json）──
+  const grokLoginCleaner = setInterval(() => {
+    for (const [key, entry] of grokPendingLogins) {
+      if (Date.now() - entry.createdAt > 30 * 60_000) {
+        entry.cancel?.().catch?.(() => {});
+        grokPendingLogins.delete(key);
+      }
+    }
+  }, 60_000);
+  grokLoginCleaner.unref?.();
+
+  ipcMain.handle('grok:login-start', async () => {
+    const fetcher = (...args) => net.fetch(...args);
+    const sessionObj = await startGrokDeviceLogin({ fetcher });
+    const key = crypto.randomBytes(12).toString('hex');
+    grokPendingLogins.set(key, { ...sessionObj, createdAt: Date.now() });
+    return {
+      key,
+      mode: 'device',
+      verificationUri: sessionObj.verificationUri,
+      verificationUriComplete: sessionObj.verificationUriComplete || '',
+      userCode: sessionObj.userCode,
+      intervalMs: sessionObj.intervalMs,
+    };
+  });
+  ipcMain.handle('grok:login-poll', async (_event, key) => {
+    const entry = grokPendingLogins.get(String(key || ''));
+    if (!entry) return { status: 'expired' };
+    const polled = await entry.poll();
+    if (polled?.status === 'success') {
+      const done = entry.getAuth?.();
+      if (done?.auth) entry.auth = done.auth;
+    }
+    return polled;
+  });
+  ipcMain.handle('grok:login-cancel', async (_event, key) => {
+    const k = String(key || '');
+    const entry = grokPendingLogins.get(k);
+    grokPendingLogins.delete(k);
+    if (entry?.cancel) await entry.cancel().catch(() => {});
+    return true;
+  });
+  ipcMain.handle('grok:login-import', async (_event, key, options = {}) => {
+    const k = String(key || '');
+    const entry = grokPendingLogins.get(k);
+    const auth = entry?.auth || entry?.getAuth?.()?.auth;
+    grokPendingLogins.delete(k);
+    if (entry?.cancel) entry.cancel().catch(() => {});
+    if (!auth) throw new Error('授权会话已失效，请重新发起 Grok 登录');
+    return commitIsolatedCliLogin('grok', auth, options);
+  });
+
+  // ── Grok Bot 独立 PKCE 登录（loginDeepControl + api2.cursor.sh/auth/poll，零客户端依赖）──
+  const grokBotLoginCleaner = setInterval(() => {
+    for (const [key, entry] of grokBotPendingLogins) {
+      if (Date.now() - entry.createdAt > 15 * 60_000) {
+        entry.cancel?.().catch?.(() => {});
+        grokBotPendingLogins.delete(key);
+      }
+    }
+  }, 60_000);
+  grokBotLoginCleaner.unref?.();
+
+  ipcMain.handle('grokbot:login-start', async () => {
+    const fetcher = (...args) => net.fetch(...args);
+    const sessionObj = startGrokBotLogin({ fetcher });
+    const key = crypto.randomBytes(12).toString('hex');
+    grokBotPendingLogins.set(key, { ...sessionObj, createdAt: Date.now() });
+    return {
+      key,
+      mode: 'browser',
+      url: sessionObj.url,
+      intervalMs: sessionObj.intervalMs,
+    };
+  });
+  ipcMain.handle('grokbot:login-poll', async (_event, key) => {
+    const entry = grokBotPendingLogins.get(String(key || ''));
+    if (!entry) return { status: 'expired' };
+    const polled = await entry.poll();
+    if (polled?.status === 'success') {
+      const done = entry.getAuth?.();
+      if (done?.auth) entry.auth = done.auth;
+    }
+    return polled;
+  });
+  ipcMain.handle('grokbot:login-cancel', async (_event, key) => {
+    const k = String(key || '');
+    const entry = grokBotPendingLogins.get(k);
+    grokBotPendingLogins.delete(k);
+    if (entry?.cancel) await entry.cancel().catch(() => {});
+    return true;
+  });
+  ipcMain.handle('grokbot:login-import', async (_event, key, options = {}) => {
+    const k = String(key || '');
+    const entry = grokBotPendingLogins.get(k);
+    const auth = entry?.auth || entry?.getAuth?.()?.auth;
+    grokBotPendingLogins.delete(k);
+    if (entry?.cancel) entry.cancel().catch(() => {});
+    if (!auth) throw new Error('授权会话已失效，请重新发起 Grok Bot 登录');
+    return commitIsolatedCliLogin('grokbot', auth, options);
   });
   // ── GitHub Copilot 设备码登录（github.com OAuth Device Flow）──
   // VS Code Copilot 同款 client：用户在浏览器打开 github.com/login/device 输入设备码授权。
@@ -3587,6 +3695,16 @@ app.on('before-quit', () => {
     entry.cancelSync?.();
     entry.cancel?.().catch?.(() => {});
     claudePendingLogins.delete(key);
+  }
+  for (const [key, entry] of grokPendingLogins) {
+    entry.cancelSync?.();
+    entry.cancel?.().catch?.(() => {});
+    grokPendingLogins.delete(key);
+  }
+  for (const [key, entry] of grokBotPendingLogins) {
+    entry.cancelSync?.();
+    entry.cancel?.().catch?.(() => {});
+    grokBotPendingLogins.delete(key);
   }
   const usageAccountIds = new Set([
     ...providerUsageWindows.keys(),

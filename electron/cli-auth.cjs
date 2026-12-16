@@ -65,6 +65,7 @@ const KIMI_REFRESH_PATH = '/api/account.gateway.v1.AuthService/RefreshToken';
 const GROK_ISSUER = 'https://auth.x.ai';
 const GROK_DISCOVERY_URL = `${GROK_ISSUER}/.well-known/openid-configuration`;
 const GROK_CLIENT_ID = 'b1a00492-073a-47ea-816f-4c329264a828';
+const GROK_DEVICE_CODE_URL = `${GROK_ISSUER}/oauth2/device/code`;
 const GROK_TOKEN_URL = `${GROK_ISSUER}/oauth2/token`;
 const GROK_SCOPE = 'openid profile email offline_access grok-cli:access api:access';
 const GROK_OIDC_SCOPE_PREFIX = `${GROK_ISSUER}::`;
@@ -192,9 +193,12 @@ const readGrokBotOsCryptKey = () => {
   return key;
 };
 
-// Chromium os_crypt v10：3 字节前缀 + 12 字节 nonce + 密文 + 16 字节 GCM tag
+// Chromium os_crypt v10：3 字节前缀 + 12 字节 nonce + 密文 + 16 字节 GCM tag；
+// 兼容部分环境回落的 plaintext:v1: 明文前缀
 const oscryptDecrypt = (key, cipherB64) => {
-  const data = Buffer.from(String(cipherB64 || ''), 'base64');
+  const rawStr = String(cipherB64 || '');
+  if (rawStr.startsWith('plaintext:v1:')) return rawStr.slice('plaintext:v1:'.length);
+  const data = Buffer.from(rawStr, 'base64');
   if (data.length < 3 + 12 + 16 || data.subarray(0, 3).toString('utf8') !== 'v10') return '';
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, data.subarray(3, 15));
   decipher.setAuthTag(data.subarray(data.length - 16));
@@ -202,7 +206,38 @@ const oscryptDecrypt = (key, cipherB64) => {
   return plain.toString('utf8');
 };
 
-// Grok Bot 客户端的 live 登录（当前激活账号）：{ machine_id, access_token, refresh_token, sub?, email? }。
+const safeOscryptDecrypt = (decrypt, cipher) => {
+  if (!cipher) return '';
+  try { return String(decrypt(cipher) || ''); } catch { return ''; }
+};
+
+// 解析 Grok Bot sand-secrets.json 中的单条账号记录：除 access/refresh/machine_id 外，
+// 顺带读取 cursor-account-profile（补齐 JWT 中可能缺失的 email）与 cursor-selected-team-id。
+const parseGrokBotLiveEntry = (secrets, entry, decrypt) => {
+  if (!entry || typeof entry !== 'object') return null;
+  const auth = {
+    machine_id: safeOscryptDecrypt(decrypt, secrets?.['cursor-machine-id']),
+    access_token: safeOscryptDecrypt(decrypt, entry['cursor-access-token']),
+    refresh_token: safeOscryptDecrypt(decrypt, entry['cursor-refresh-token']),
+  };
+  if (!auth.access_token && !auth.refresh_token) return null;
+  const claims = parseJwtClaims(auth.access_token) || {};
+  if (claims.sub) auth.sub = String(claims.sub);
+  if (claims.email) auth.email = String(claims.email).trim().toLowerCase();
+  const profileRaw = safeOscryptDecrypt(decrypt, entry['cursor-account-profile']);
+  if (profileRaw) {
+    try {
+      const profile = JSON.parse(profileRaw);
+      const profileEmail = String(profile?.email || '').trim().toLowerCase();
+      if (!auth.email && profileEmail) auth.email = profileEmail;
+    } catch {}
+  }
+  const teamIdRaw = safeOscryptDecrypt(decrypt, entry['cursor-selected-team-id']).trim();
+  if (teamIdRaw && teamIdRaw !== '0') auth.team_id = teamIdRaw;
+  return auth;
+};
+
+// Grok Bot 客户端的 live 登录（当前激活账号）：{ machine_id, access_token, refresh_token, sub?, email?, team_id? }。
 // 客户端未安装/未登录返回 null；文件在但解密失败也按未登录处理并打日志，导入入口会给出可行动提示。
 const readGrokBotLiveAuth = () => {
   if (process.platform !== 'win32') return null;
@@ -215,16 +250,7 @@ const readGrokBotLiveAuth = () => {
     if (!entry?.['cursor-access-token'] && !entry?.['cursor-refresh-token']) return null;
     const key = readGrokBotOsCryptKey();
     if (!key) return null;
-    const auth = {
-      machine_id: oscryptDecrypt(key, secrets['cursor-machine-id']),
-      access_token: oscryptDecrypt(key, entry['cursor-access-token']),
-      refresh_token: oscryptDecrypt(key, entry['cursor-refresh-token']),
-    };
-    if (!auth.access_token && !auth.refresh_token) return null;
-    const claims = parseJwtClaims(auth.access_token) || {};
-    if (claims.sub) auth.sub = String(claims.sub);
-    if (claims.email) auth.email = String(claims.email).toLowerCase();
-    return auth;
+    return parseGrokBotLiveEntry(secrets, entry, (cipher) => oscryptDecrypt(key, cipher));
   } catch (error) {
     console.error('[Quota Desk] Grok Bot 登录读取失败', error.message);
     return null;
@@ -1164,7 +1190,8 @@ async function refreshGrokAuth(auth, fetcher, timeoutMs) {
   if (!next.email && (claims?.email || claims?.preferred_username)) next.email = claims.email || claims.preferred_username;
   next.last_refresh = new Date().toISOString();
   const scope = grokScopeOf(auth) || inferGrokScope(entry);
-  return { ...next, ...(scope ? { scopeKey: scope } : {}) };
+  const isolated = Boolean(auth?.qdIsolated || entry?.qdIsolated);
+  return { ...next, ...(scope ? { scopeKey: scope } : {}), ...(isolated ? { qdIsolated: true } : {}) };
 }
 
 // Grok Bot：access_token 为 JWT（约 60 天）；api2.cursor.sh 的 refresh_token 实测不轮换，
@@ -1266,10 +1293,11 @@ const writeLiveIfCurrent = (kind, previousAuth, nextAuth) => {
   if (!nextAuth) return false;
   // Grok Bot 客户端的 sand-secrets.json 是其私有加密存储，保持只读，续期结果只更新账号快照；
   // Antigravity 的凭据管理器条目同理（gemini:antigravity 是桌面版的私有存储）；
-  // Claude / Codex 独立登录快照拥有独立 OAuth 会话链，绝不回写本机 ~/.claude 或 ~/.codex
+  // Claude / Codex / Grok 独立登录快照拥有独立 OAuth 会话链，绝不回写本机 CLI 凭据文件
   if (kind === 'grokbot' || kind === 'antigravity') return false;
   if (kind === 'claude' && (isClaudeIsolatedAuth(previousAuth) || isClaudeIsolatedAuth(nextAuth))) return false;
   if (kind === 'codex' && (previousAuth?.qdIsolated || nextAuth?.qdIsolated)) return false;
+  if (kind === 'grok' && (previousAuth?.qdIsolated || nextAuth?.qdIsolated)) return false;
   if (kind === 'grok') return writeGrokLiveIfCurrent(previousAuth, nextAuth);
   const livePath = liveAuthPath(kind);
   if (!livePath) return false;
@@ -1522,7 +1550,7 @@ module.exports = {
   },
   __claude: { resetClaudeProfileCache: () => { claudeProfileCache = { at: 0, value: undefined }; }, stripClaudeProfileMeta },
   __copilot: { copilotEntryOf },
-  __grokbot: { oscryptDecrypt },
+  __grokbot: { oscryptDecrypt, parseGrokBotLiveEntry },
   __gemini: { geminiAuthFromKeytarShape, readGeminiFileKeychain, parseCredentialBlobJson, resetGeminiSecureCache: () => { geminiSecureCache = { at: 0, value: null }; } },
   __antigravity: {
     antigravityAuthFromBlob,
@@ -1541,7 +1569,7 @@ module.exports = {
   __constants: {
     CODEX_CLIENT_ID, CODEX_TOKEN_URL, CLAUDE_CLIENT_ID, CLAUDE_TOKEN_URL,
     GEMINI_CLIENT_ID, GEMINI_CLIENT_SECRET, GEMINI_TOKEN_URL, KIMI_AUTH_HOST, KIMI_REFRESH_PATH,
-    GROK_ISSUER, GROK_DISCOVERY_URL, GROK_CLIENT_ID, GROK_TOKEN_URL, GROK_SCOPE,
+    GROK_ISSUER, GROK_DISCOVERY_URL, GROK_CLIENT_ID, GROK_DEVICE_CODE_URL, GROK_TOKEN_URL, GROK_SCOPE,
     COPILOT_CLIENT_ID, COPILOT_DEVICE_CODE_URL, COPILOT_TOKEN_URL, COPILOT_SCOPE,
     GROKBOT_TOKEN_URL, GROKBOT_CLIENT_ID,
     ANTIGRAVITY_CLIENT_ID, ANTIGRAVITY_CLIENT_SECRET, ANTIGRAVITY_TOKEN_URL,
