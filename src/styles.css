@@ -2384,3 +2384,35 @@ body.row-resizing, body.row-resizing * { cursor: row-resize !important; user-sel
 .widget-roll[data-roll] > .widget-row > * { animation: widget-roll-in .32s .04s var(--ease-out) both; }
 @keyframes widget-roll-in { from { transform: translateY(calc(var(--roll-dir, 1) * var(--roll-distance, 100%))); opacity: 0; } }
 @keyframes widget-roll-out { 65% { opacity: 0; } to { transform: translateY(calc(var(--roll-dir, 1) * -1 * var(--roll-distance, 100%))); opacity: 0; } }
+
+/* 浮窗额度顺序编辑器（设置 → 外观 → 浮窗样式与轮换，以及 账号编辑弹窗） */
+.widget-order-section { margin: 10px 0 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.widget-order-section .setting-select { padding: 4px 0 8px; gap: 10px; }
+.widget-order-section .setting-select select { max-width: 158px; overflow: hidden; text-overflow: ellipsis; }
+.widget-order-editor { display: grid; gap: 6px; }
+.widget-order-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--faint); font-size: 10px; line-height: 1.4; }
+.widget-order-reset { display: inline-flex; align-items: center; gap: 4px; padding: 2px 5px; font-size: 10px; white-space: nowrap; }
+.widget-order-list { display: grid; gap: 5px; }
+.widget-order-item { display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--control); box-shadow: inset 0 1px 0 var(--edge-hi); transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, opacity var(--dur-fast) ease; }
+.widget-order-item:not(.single) { cursor: grab; }
+.widget-order-item:not(.single):active { cursor: grabbing; }
+.widget-order-item.dragging { opacity: .5; }
+.widget-order-item.drag-over { border-color: var(--focus-border); box-shadow: inset 0 1px 0 var(--edge-hi), 0 0 0 1px var(--focus-border); }
+.widget-order-grip { flex: 0 0 auto; display: inline-grid; place-items: center; color: var(--faint); }
+.widget-order-rank { flex: 0 0 auto; min-width: 18px; height: 18px; display: inline-grid; place-items: center; border-radius: 5px; background: var(--green-bg); color: var(--green-deep); font-family: 'DM Mono', monospace; font-size: 10px; font-weight: 700; }
+.widget-order-label { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; }
+.widget-order-label b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; color: var(--ink); }
+.widget-order-label small { flex: 0 0 auto; font-family: 'DM Mono', monospace; font-size: 9px; color: var(--faint); }
+.widget-order-reading { flex: 0 0 auto; font-style: normal; font-family: 'DM Mono', monospace; font-size: 10px; font-weight: 600; color: var(--ink-soft); }
+.widget-order-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 2px; }
+.widget-order-actions .row-icon-button { width: 22px; height: 22px; }
+.widget-order-actions .row-icon-button:disabled { opacity: .28; cursor: default; }
+.widget-order-editor.compact .widget-order-item { min-height: 29px; padding: 3px 5px; }
+.widget-order-hint { padding: 7px 9px; border: 1px dashed var(--line); border-radius: 8px; color: var(--faint); font-size: 10px; line-height: 1.45; }
+
+/* 官方用量页多币种切换（仅双币种账号出现，如 DeepSeek CNY / USD） */
+.provider-currency-switch { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 7px; background: var(--control); margin-left: auto; }
+.provider-currency-switch button { padding: 2px 7px; border: 0; border-radius: 5px; background: transparent; color: var(--ink-soft); font-family: 'DM Mono', monospace; font-size: 10px; font-weight: 600; line-height: 1.4; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease; }
+.provider-currency-switch button:hover { color: var(--ink); }
+.provider-currency-switch button.active { background: var(--green-bg); color: var(--green-deep); }
+.provider-currency-switch + .provider-heatmap-legend { margin-left: 8px; }

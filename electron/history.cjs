@@ -1,5 +1,6 @@
 // 额度历史：每次轮询成功时记录一条快照，供主窗口折线图使用。
 // 这里是纯逻辑（不依赖 electron），方便单元测试；文件读写由 storage.cjs 负责。
+const { balanceKeyForCurrency, normalizeCurrencyCode } = require('./deepseek-balance.cjs');
 
 const DEFAULT_RETENTION_DAYS = 7;
 const MAX_RETENTION_DAYS = 90; // 最长 3 个月
@@ -30,17 +31,30 @@ const realQuotaPair = (amount, limit, unit) => {
 };
 
 // 只保留画折线图需要的字段：百分比窗口看 remaining，余额窗口看 amount；limit 为窗口总量（悬停详情用）
-const snapshotWindows = (windows) => Object.fromEntries((windows || []).map((meter) => {
-  const unit = meter.unit || '%';
-  const pair = realQuotaPair(meter.amount, meter.limitAmount, unit);
-  return [meter.key, {
-    remaining: Number(meter.remaining) || 0,
-    amount: pair.amount,
-    limit: pair.limit,
-    unit,
-    resetAt: meter.resetAt || null,
-  }];
-}));
+// 若同一批次里出现多条旧版 key='balance' 且币种不同，自动拆成 balance_<cur> 防止相互覆盖。
+const snapshotWindows = (windows) => {
+  const list = Array.isArray(windows) ? windows : [];
+  const legacyBalanceUnits = new Set(
+    list
+      .filter((meter) => meter?.key === 'balance' && meter?.unit && meter.unit !== '%')
+      .map((meter) => normalizeCurrencyCode(meter.unit)),
+  );
+  const splitLegacyBalance = legacyBalanceUnits.size > 1;
+  return Object.fromEntries(list.map((meter) => {
+    const rawUnit = meter.unit || '%';
+    const disambiguate = splitLegacyBalance && meter.key === 'balance' && rawUnit !== '%';
+    const unit = disambiguate ? normalizeCurrencyCode(rawUnit) : rawUnit;
+    const key = disambiguate ? balanceKeyForCurrency(unit) : meter.key;
+    const pair = realQuotaPair(meter.amount, meter.limitAmount, unit);
+    return [key, {
+      remaining: Number(meter.remaining) || 0,
+      amount: pair.amount,
+      limit: pair.limit,
+      unit,
+      resetAt: meter.resetAt || null,
+    }];
+  }));
+};
 
 // 追加一条快照并按保留天数裁剪；返回新的 history 对象（{ accountId: [{ at, windows }] }）
 const appendHistoryPoint = (history, accountId, windows, now = Date.now(), retentionDays = DEFAULT_RETENTION_DAYS) => {

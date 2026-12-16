@@ -112,19 +112,35 @@ const publicSnapshot = (state) => {
   };
 };
 
+const safeMoneyList = (list) => (Array.isArray(list) ? list : [])
+  .map((entry) => ({ currency: safeText(entry?.currency, 16), amount: safeNumber(entry?.amount) }))
+  .filter((entry) => entry.currency && entry.amount !== null);
+
 const publicUsage = (data) => {
   const summary = data?.summary || {};
   const numericSummary = ['totalCost', 'rangeCost', 'knownRangeCost', 'totalTokens', 'rangeTokens', 'knownRangeTokens', 'peakDailyTokens', 'peakDailyCost', 'currentStreakDays', 'longestStreakDays'];
-  const days = (Array.isArray(data?.days) ? data.days : []).map((day) => ({
-    date: safeText(day?.date, 10), cost: safeNumber(day?.cost), tokens: safeNumber(day?.tokens),
-    requests: safeNumber(day?.requests), currency: safeText(day?.currency, 16),
-  })).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day.date)).sort((a, b) => a.date.localeCompare(b.date)).slice(-370);
+  const currencies = (Array.isArray(data?.currencies) ? data.currencies : []).map((cur) => safeText(cur, 16)).filter(Boolean);
+  const days = (Array.isArray(data?.days) ? data.days : []).map((day) => {
+    const costs = safeMoneyList(day?.costs);
+    return {
+      date: safeText(day?.date, 10), cost: safeNumber(day?.cost), tokens: safeNumber(day?.tokens),
+      requests: safeNumber(day?.requests), currency: safeText(day?.currency, 16),
+      ...(costs.length ? { costs } : {}),
+    };
+  }).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day.date)).sort((a, b) => a.date.localeCompare(b.date)).slice(-370);
+  const totalCosts = safeMoneyList(summary.totalCosts);
+  const rangeCosts = safeMoneyList(summary.rangeCosts);
+  const knownRangeCosts = safeMoneyList(summary.knownRangeCosts);
   return {
     provider: safeText(data?.provider, 80),
     metric: safeText(data?.metric, 24),
     currency: safeText(data?.currency, 16),
+    ...(currencies.length ? { currencies } : {}),
     summary: {
       ...Object.fromEntries(numericSummary.map((key) => [key, safeNumber(summary[key])]).filter(([, value]) => value !== null)),
+      ...(totalCosts.length ? { totalCosts } : {}),
+      ...(rangeCosts.length ? { rangeCosts } : {}),
+      ...(knownRangeCosts.length ? { knownRangeCosts } : {}),
       ...(typeof summary.peakDailyTokensDate === 'string' ? { peakDailyTokensDate: safeText(summary.peakDailyTokensDate, 10) } : {}),
       ...(typeof summary.planName === 'string' ? { planName: safeText(summary.planName, 80) } : {}),
     },

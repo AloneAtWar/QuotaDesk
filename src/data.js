@@ -11,7 +11,7 @@ export const adapterRegistry = {
     label: 'DeepSeek API',
     endpoint: 'https://api.deepseek.com/user/balance',
     auth: 'bearer',
-    windows: ['balance'],
+    windows: ['balance_cny', 'balance_usd'],
   },
   wlb: {
     id: 'wlb',
@@ -136,6 +136,8 @@ export const windowCatalog = {
   monthly: { key: 'monthly', label: '1个月', short: '1M', group: '长周期', color: 'coral' },
   yearly: { key: 'yearly', label: '1年', short: '1Y', group: '长周期', color: 'amber' },
   balance: { key: 'balance', label: '余额', short: '余额', group: '余额', color: 'green' },
+  balance_cny: { key: 'balance_cny', label: '余额 (CNY)', short: 'CNY', group: '余额', color: 'green' },
+  balance_usd: { key: 'balance_usd', label: '余额 (USD)', short: 'USD', group: '余额', color: 'sky' },
   // 旧版 MiMo 套餐窗口：已按包月 / 包年并入 monthly / yearly，条目留给历史数据标名
   mimo_plan: { key: 'mimo_plan', label: 'Credits', short: 'Credits', group: 'MiMo', color: 'coral' },
   gemini_pro: { key: 'gemini_pro', label: 'Gemini Pro', short: 'Pro', group: 'Gemini', color: 'sky' },
@@ -166,7 +168,7 @@ export const initialAccounts = [
   },
   {
     id: 'deepseek-cny', providerId: 'deepseek', name: 'API 余额', identity: 'CNY', tags: ['API'], status: 'active', lastChecked: minutesFromNow(-12),
-    windows: [{ key: 'balance', remaining: 78.2, used: 21.8, total: 100, unit: '¥', amount: 78.2, limitAmount: 100, resetAt: null, available: true }],
+    windows: [{ key: 'balance_cny', remaining: 78.2, used: 21.8, total: 100, unit: 'CNY', amount: 78.2, limitAmount: 100, resetAt: null, available: true }],
   },
   {
     id: 'wlb-shared', providerId: 'wlb', name: '共享中转', identity: 'coding', tags: ['中转', '低优先'], status: 'active', lastChecked: minutesFromNow(-5),

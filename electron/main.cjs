@@ -71,6 +71,7 @@ const { REMOTE_PORT, createRemoteViewServer } = require('./remote-view.cjs');
 const { DISCOVERY_PORT, startDiscoveryResponder } = require('./discovery-responder.cjs');
 const { ensureRemoteFirewall } = require('./firewall.cjs');
 const { queryAccount, authStatusForPollError } = require('./poller.cjs');
+const { isLegacyBuiltinDeepseekScript, lockedDeepSeekCurrency, migrateBalanceMeters } = require('./deepseek-balance.cjs');
 const { clampRetentionDays } = require('./history.cjs');
 const { resolveWasteWindows } = require('./waste.cjs');
 const { builtinConfigs } = require('./builtin-configs.cjs');
@@ -699,7 +700,13 @@ const migrateProvider = (provider) => {
   const logo = legacyLogo && builtinLogos[provider.id] ? builtinLogos[provider.id] : provider.logo;
   const builtinConfig = builtinConfigs[provider.id];
   const needsWlbMigration = provider.id === 'wlb' && builtinConfig?.builtinMigration && provider.requestConfig?.builtinMigration !== builtinConfig.builtinMigration;
-  const builtin = !provider.requestConfig?.adapterMode || needsWlbMigration ? builtinConfig : null;
+  // DeepSeek 多币种隔离升级：仅迁移未手改过的旧内置脚本（保留用户手写脚本），
+  // 把 'balance' 拆分为按币种隔离的 'balance_cny' / 'balance_usd'，防止网络/代理切换导致币种覆盖或混杂
+  const needsDeepseekMigration = provider.id === 'deepseek'
+    && builtinConfig?.builtinMigration
+    && provider.requestConfig?.builtinMigration !== builtinConfig.builtinMigration
+    && (!provider.requestConfig?.script || isLegacyBuiltinDeepseekScript(provider.requestConfig.script));
+  const builtin = !provider.requestConfig?.adapterMode || needsWlbMigration || needsDeepseekMigration ? builtinConfig : null;
   const seededVariables = !builtin && builtinConfig?.adapterMode === 'script' && !provider.requestConfig?.variables?.some((item) => item.key === 'endpoint')
     ? { ...provider, requestConfig: { ...provider.requestConfig, variables: builtinConfig.variables } }
     : provider;
@@ -781,6 +788,18 @@ const migrateAccount = (account) => {
   // yearly「1年」）：已显式选过窗口的存量账号把 mimo_plan 换成两个新键，巡检出哪个显示哪个
   if (normalized.providerId === 'mimo' && Array.isArray(normalized.windowKeys) && normalized.windowKeys.includes('mimo_plan')) {
     return { ...normalized, windowKeys: [...normalized.windowKeys.filter((key) => key !== 'mimo_plan'), 'monthly', 'yearly'] };
+  }
+  // DeepSeek 多币种隔离升级：存量 windowKeys=['balance'] 扩成 ['balance_cny', 'balance_usd']，
+  // 已缓存的实时窗口也按币种归位，避免升级重启前卡片与新历史断层
+  if (normalized.providerId === 'deepseek') {
+    let next = normalized;
+    if (Array.isArray(next.windowKeys) && next.windowKeys.includes('balance') && !next.windowKeys.some((key) => String(key).startsWith('balance_'))) {
+      next = { ...next, windowKeys: [...next.windowKeys.filter((key) => key !== 'balance'), 'balance_cny', 'balance_usd'] };
+    }
+    if (Array.isArray(next.windows) && next.windows.some((meter) => meter?.key === 'balance')) {
+      next = { ...next, windows: migrateBalanceMeters(next.windows) };
+    }
+    return next;
   }
   return normalized;
 };
@@ -1381,7 +1400,7 @@ const withProviderUsageFetchSession = async (accountId, fn) => {
   }
 };
 
-const queryBrowserUsageData = async (config, accountId, epoch, range, timeoutMs, signal) => {
+const queryBrowserUsageData = async (config, accountId, epoch, range, timeoutMs, signal, preferredCurrency = null) => {
   let auth = readProviderUsageAuth(accountId);
   if (!auth) {
     const currentAccount = migrateState(store.loadState())?.accounts?.find((item) => item.id === accountId);
@@ -1410,6 +1429,7 @@ const queryBrowserUsageData = async (config, accountId, epoch, range, timeoutMs,
         timezoneOffsetSec: config.timezoneOffsetSec,
         timeoutMs,
         signal,
+        ...(preferredCurrency ? { currency: preferredCurrency } : {}),
       });
     } finally {
       await clearProviderUsageBrowserStorage(accountId, usageSession);
@@ -1544,7 +1564,8 @@ const queryProviderUsage = async (accountId, options = {}) => {
   const provider = (state?.providers || []).find((item) => item.id === account.providerId);
   const epoch = providerUsageEpoch(accountId);
   const range = providerUsageDateRange(config, options.days);
-  const cacheKey = `${accountId}:${range.startDate}:${range.endDate}`;
+  const preferredCurrency = lockedDeepSeekCurrency(account);
+  const cacheKey = `${accountId}:${range.startDate}:${range.endDate}:${preferredCurrency || ''}`;
   const cached = providerUsageCache.get(cacheKey);
   if (cached?.epoch === epoch && shouldUseCachedUsage(cached, { force: options.force === true, maxAgeMs: PROVIDER_USAGE_CACHE_MS })) return cached.data;
   const timeoutMs = Math.min(120_000, Math.max(5_000, Number(options.timeoutMs) || 20_000));
@@ -1555,7 +1576,7 @@ const queryProviderUsage = async (accountId, options = {}) => {
       ? await queryApiKeyUsageData(config, accountId, account, provider, epoch, range, timeoutMs, requestController.signal)
       : config.mode === 'cli-oauth'
         ? await queryCliUsageData(config, accountId, account, epoch, range, timeoutMs, requestController.signal)
-        : await queryBrowserUsageData(config, accountId, epoch, range, timeoutMs, requestController.signal);
+        : await queryBrowserUsageData(config, accountId, epoch, range, timeoutMs, requestController.signal, preferredCurrency);
     assertProviderUsageEpoch(accountId, epoch);
     providerUsageCache.set(cacheKey, { at: Date.now(), epoch, data });
     return data;

@@ -1,5 +1,6 @@
 const { resolveCliAuth, refreshTokenOf, accessTokenExpiryMs, fetchWithCliAuth, __grok: cliGrok } = require('./cli-auth.cjs');
 const { fetchMimoSnapshot, mimoCookieHeader, ProviderUsageError, PROVIDER_USAGE_AUTH_KEY } = require('./provider-usage.cjs');
+const { extractDeepSeekBalanceRows, filterAccountWindows, isBalanceKey } = require('./deepseek-balance.cjs');
 
 const reauthRequiredError = (message) => Object.assign(new Error(message), { authStatus: 'reauth_required' });
 const authStatusForPollError = (error) => error?.authStatus === 'reauth_required' ? 'reauth_required' : 'temporary_error';
@@ -57,7 +58,7 @@ const templateDeep = (value, variables) => {
 };
 
 const normalizeCustomResult = (result, config) => {
-  const rows = Array.isArray(result) ? result : [result];
+  const rows = Array.isArray(result) ? Array.from(result) : [result];
   return rows.flatMap((item) => {
     if (!item || typeof item !== 'object') return [];
     const key = item.key || item.window || item.windowKey || config.defaultWindow || 'weekly';
@@ -71,6 +72,7 @@ const normalizeCustomResult = (result, config) => {
       used, amount: numeric(item.amount, rawRemaining), limitAmount: numeric(item.limitAmount, rawTotal),
       available: item.available ?? item.isValid ?? true,
       error: item.error,
+      ...(item.label ? { label: String(item.label) } : {}),
     })];
   });
 };
@@ -195,7 +197,7 @@ const definitions = {
           if (!item || !filterMatches(item, payload, rule)) return [];
           const rawWindow = String(mappedAtPath(item, payload, rule.windowField) ?? item.__windowKey ?? rule.defaultWindow ?? '').toLowerCase();
           const mapping = rule.windowMap || {};
-          const key = mapping[rawWindow] || (['five_hour', 'daily', 'weekly', 'monthly', 'balance'].includes(rawWindow) ? rawWindow : rule.defaultWindow);
+          const key = mapping[rawWindow] || (['five_hour', 'daily', 'weekly', 'monthly', 'balance', 'balance_cny', 'balance_usd'].includes(rawWindow) ? rawWindow : rule.defaultWindow);
           if (!key) return [];
           const rawTotal = mappedNumber(item, payload, rule.totalPath, NaN);
           const rawUsed = mappedNumber(item, payload, rule.usedPath, NaN);
@@ -205,12 +207,12 @@ const definitions = {
           const remainingAmount = Number.isFinite(rawRemaining) ? rawRemaining : Math.max(0, total - used);
           const rawPercentage = mappedNumber(item, payload, rule.percentagePath, NaN);
           const percentageRemaining = rule.percentageMode === 'remaining' ? rawPercentage : 100 - rawPercentage;
-          const remaining = key === 'balance' ? 100 : Number.isFinite(rawPercentage) ? Math.max(0, Math.min(100, percentageRemaining)) : percent(remainingAmount, total);
+          const remaining = isBalanceKey(key) ? 100 : Number.isFinite(rawPercentage) ? Math.max(0, Math.min(100, percentageRemaining)) : percent(remainingAmount, total);
           const availableValue = mappedAtPath(item, payload, rule.availablePath);
           const normalizedAvailability = typeof availableValue === 'string' ? availableValue.toLowerCase() : availableValue;
           const unavailableValues = String(rule.unavailableValues || 'false|0|inactive|invalid').split('|').map((value) => value.toLowerCase());
           const available = availableValue === undefined ? true : !unavailableValues.includes(String(normalizedAvailability));
-          const mappedUnit = mappedAtPath(item, payload, rule.unitPath) || rule.unit || (key === 'balance' ? 'CNY' : '%');
+          const mappedUnit = mappedAtPath(item, payload, rule.unitPath) || rule.unit || (isBalanceKey(key) ? 'CNY' : '%');
           // 只配了百分比的窗口没有真实的总量/剩余数值，置 null 让展示层不渲染“已用 0 / 0”占位
           const hasRealAmount = Number.isFinite(rawRemaining) || (Number.isFinite(rawTotal) && Number.isFinite(rawUsed));
           const hasRealLimit = Number.isFinite(rawTotal) && total > 0;
@@ -271,11 +273,12 @@ const definitions = {
   deepseek: {
     request: (account, provider) => ({ url: account.endpoint || provider.requestConfig?.endpoint || 'https://api.deepseek.com/user/balance', auth: provider.requestConfig?.auth || 'bearer' }),
     normalize(payload) {
-      return (payload?.balance_infos || []).map((item) => meter('balance', 100, 100, item.currency || 'CNY', null, {
-        amount: numeric(item.total_balance),
-        limitAmount: numeric(item.total_balance),
-        available: payload?.is_available !== false,
-        error: payload?.is_available === false ? 'Insufficient balance' : undefined,
+      return extractDeepSeekBalanceRows(payload).map((item) => meter(item.key, item.remaining, item.total, item.unit, null, {
+        amount: item.amount,
+        limitAmount: item.limitAmount,
+        available: item.available,
+        error: item.error,
+        ...(item.label ? { label: item.label } : {}),
       }));
     },
   },
@@ -408,10 +411,7 @@ async function queryAccountOnce(account, provider, credential, fetcher = fetch, 
     windows = normalizeCustomResult(result, provider.requestConfig || {});
   } else windows = definitions.generic.normalize(payload, provider);
   if (!windows.length) throw new Error('接口返回成功，但没有识别到额度窗口');
-  const selected = Array.isArray(account.windowKeys) && account.windowKeys.length ? new Set(account.windowKeys) : null;
-  const visibleWindows = selected ? windows.filter((item) => selected.has(item.key)) : windows;
-  if (!visibleWindows.length) throw new Error('接口已返回额度，但没有包含该账号选择的窗口');
-  return visibleWindows;
+  return filterAccountWindows(windows, account.windowKeys);
 }
 
 // ── Kimi API Key 额度适配（kimi-subscription 渠道的 API Key 登录模式）────────

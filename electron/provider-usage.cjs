@@ -334,7 +334,7 @@ const normalizeMoneyList = (value) => {
   });
 };
 
-const normalizeSummary = (payload) => {
+const normalizeSummary = (payload, preferredCurrency = null) => {
   let biz = unwrapBizData(payload);
   if (Array.isArray(biz)) biz = biz.find(objectOf) || null;
   if (!objectOf(biz)) throw new ProviderUsageError('DeepSeek 账号摘要响应格式无效', 'INVALID_RESPONSE');
@@ -367,9 +367,18 @@ const normalizeSummary = (payload) => {
   addWallets(biz.bonus_wallets, 'bonus');
 
   const balanceList = [...balances.values()];
-  const primary = balanceList.find((entry) => entry.currency === 'CNY') || balanceList[0] || null;
+  const preferred = validCurrency(preferredCurrency) ? cleanCurrency(preferredCurrency) : null;
+  // 多币种钱包选择主币种：优先调用方指定币种；其次在有正余额的钱包里优先 CNY 或余额最大者；
+  // 全为 0 时退回 CNY 或首条，避免 CNY:0 盖过有余额的 USD 钱包。
+  const funded = balanceList.filter((entry) => entry.total > 0);
+  const primary = (preferred && balanceList.find((entry) => entry.currency === preferred))
+    || funded.find((entry) => entry.currency === 'CNY')
+    || [...funded].sort((a, b) => b.total - a.total)[0]
+    || balanceList.find((entry) => entry.currency === 'CNY')
+    || balanceList[0]
+    || null;
   return {
-    currency: primary?.currency || 'CNY',
+    currency: primary?.currency || preferred || 'CNY',
     balance: primary?.total ?? null,
     normalBalance: primary?.normal ?? null,
     bonusBalance: primary?.bonus ?? null,
@@ -703,7 +712,7 @@ const fetchDeepSeekSummary = async (userToken, fetcher, options = {}) => {
     : DEFAULT_TIMEOUT_MS;
   const signal = normalizeAbortSignal(options.signal);
   throwIfAborted(signal);
-  return normalizeSummary(await requestJson(fetcher, token, DEEPSEEK_ROUTES.summary, timeoutMs, signal));
+  return normalizeSummary(await requestJson(fetcher, token, DEEPSEEK_ROUTES.summary, timeoutMs, signal), options.currency || null);
 };
 
 /**
@@ -730,7 +739,8 @@ const fetchDeepSeekUsage = async (userToken, fetcher, options = {}) => {
   const signal = normalizeAbortSignal(options.signal);
   throwIfAborted(signal);
 
-  const accountSummary = await fetchDeepSeekSummary(token, fetcher, { timeoutMs, signal });
+  const preferredCurrency = validCurrency(options.currency) ? cleanCurrency(options.currency) : null;
+  const accountSummary = await fetchDeepSeekSummary(token, fetcher, { timeoutMs, signal, currency: preferredCurrency });
   const chunks = buildMonthChunks(start, end, timezoneOffsetSec);
   const days = new Map();
   const chunkCoverage = [];
@@ -806,10 +816,38 @@ const fetchDeepSeekUsage = async (userToken, fetcher, options = {}) => {
   }
 
   const costCurrencies = new Set();
-  for (const day of days.values()) for (const currency of day.costs.keys()) costCurrencies.add(currency);
-  const primaryCurrency = costCurrencies.has(accountSummary.currency)
-    ? accountSummary.currency
-    : costCurrencies.has('CNY') ? 'CNY' : [...costCurrencies][0] || accountSummary.currency || 'CNY';
+  const rangeSpendByCurrency = new Map();
+  for (const day of days.values()) {
+    for (const [currency, amount] of day.costs.entries()) {
+      costCurrencies.add(currency);
+      rangeSpendByCurrency.set(currency, (rangeSpendByCurrency.get(currency) || 0) + amount);
+    }
+  }
+  const summaryTotalCostByCurrency = new Map(accountSummary.totalCosts.map((entry) => [entry.currency, entry.amount]));
+  const allSpendCurrencies = new Set([...costCurrencies, ...summaryTotalCostByCurrency.keys()]);
+  const hasPositiveSpend = (currency) => (rangeSpendByCurrency.get(currency) || 0) > 0 || (summaryTotalCostByCurrency.get(currency) || 0) > 0;
+  const fundedSpendCurrencies = [...allSpendCurrencies].filter(hasPositiveSpend);
+  const rankCurrency = (cur) => (cur === 'CNY' ? 0 : cur === 'USD' ? 1 : 9);
+  const primaryCurrency = (() => {
+    // 账号显式锁定了单一币种时优先尊重；否则在有实际花费的币种中优先选用（避免 0 花费的 CNY 盖过 USD 花费）
+    if (preferredCurrency && (allSpendCurrencies.has(preferredCurrency) || accountSummary.balances.some((b) => b.currency === preferredCurrency) || allSpendCurrencies.size === 0)) {
+      return preferredCurrency;
+    }
+    if (fundedSpendCurrencies.length) {
+      if (fundedSpendCurrencies.includes(accountSummary.currency)) return accountSummary.currency;
+      if (fundedSpendCurrencies.includes('CNY')) return 'CNY';
+      return [...fundedSpendCurrencies].sort((a, b) => ((rangeSpendByCurrency.get(b) || 0) - (rangeSpendByCurrency.get(a) || 0))
+        || ((summaryTotalCostByCurrency.get(b) || 0) - (summaryTotalCostByCurrency.get(a) || 0))
+        || rankCurrency(a) - rankCurrency(b))[0];
+    }
+    return costCurrencies.has(accountSummary.currency)
+      ? accountSummary.currency
+      : costCurrencies.has('CNY') ? 'CNY' : [...costCurrencies][0] || accountSummary.currency || 'CNY';
+  })();
+  // 暴露账号出现过的全部花费币种（主币种置首），便于界面在双币种账号下按币种独立切换查看而不混算
+  const currencies = [...new Set([primaryCurrency, ...fundedSpendCurrencies, ...allSpendCurrencies])]
+    .filter(Boolean)
+    .sort((a, b) => (a === primaryCurrency ? -1 : b === primaryCurrency ? 1 : rankCurrency(a) - rankCurrency(b) || a.localeCompare(b)));
 
   const coverageByDate = new Map();
   for (const chunk of chunkCoverage) {
@@ -883,16 +921,19 @@ const fetchDeepSeekUsage = async (userToken, fetcher, options = {}) => {
     provider: 'deepseek',
     metric: 'cost',
     currency: primaryCurrency,
+    currencies,
     summary: {
       balance: accountSummary.currency === primaryCurrency ? accountSummary.balance : null,
       grantedBalance: accountSummary.currency === primaryCurrency ? accountSummary.bonusBalance : null,
       toppedUpBalance: accountSummary.currency === primaryCurrency ? accountSummary.normalBalance : null,
       totalCost: accountTotalCost,
       rangeCost: costCoverage.complete ? knownCost : null,
+      rangeCosts: costCoverage.complete ? knownCosts : null,
       peakDailyCost,
       activeDays,
       rangeTokens: tokensCoverage.complete ? knownTokens : null,
       knownRangeCost: knownCost,
+      knownRangeCosts: knownCosts,
       knownRangeTokens: knownTokens,
       inputTokens: tokensCoverage.complete ? daily.reduce((sum, day) => sum + (day.inputTokens || 0), 0) : null,
       outputTokens: tokensCoverage.complete ? daily.reduce((sum, day) => sum + (day.outputTokens || 0), 0) : null,

@@ -8,7 +8,32 @@ const scripts = {
   })`,
   deepseek: `({
     request: { url: "{{endpoint}}", method: "GET", headers: { Authorization: "Bearer {{apiKey}}" } },
-    extractor(response) { return (response?.balance_infos || []).map((item) => ({ key: "balance", remaining: 100, total: 100, unit: item.currency || "CNY", amount: Number(item.total_balance || 0), limitAmount: Number(item.total_balance || 0), available: response?.is_available !== false, error: response?.is_available === false ? "余额不可用" : undefined })); }
+    extractor(response) {
+      const rank = { CNY: 0, USD: 1 };
+      const byCur = new Map();
+      for (const item of response?.balance_infos || []) {
+        if (!item || typeof item !== "object") continue;
+        const raw = String(item.currency || "CNY").trim().toUpperCase();
+        const cur = raw === "RMB" || raw === "¥" || raw === "￥" ? "CNY" : raw === "$" ? "USD" : (raw || "CNY");
+        const parsed = Number(item.total_balance);
+        const amount = Number.isFinite(parsed) ? parsed : 0;
+        const prev = byCur.get(cur);
+        if (!prev || amount > prev.amount) byCur.set(cur, { cur, amount });
+      }
+      return [...byCur.values()]
+        .sort((a, b) => (rank[a.cur] ?? 9) - (rank[b.cur] ?? 9) || a.cur.localeCompare(b.cur))
+        .map(({ cur, amount }) => ({
+          key: "balance_" + cur.toLowerCase(),
+          remaining: 100,
+          total: 100,
+          unit: cur,
+          amount,
+          limitAmount: amount,
+          available: response?.is_available !== false,
+          error: response?.is_available === false ? "余额不可用" : undefined,
+          ...(cur !== "CNY" && cur !== "USD" ? { label: "余额 (" + cur + ")" } : {}),
+        }));
+    }
   })`,
   wlb: `({
     request: { url: "{{endpoint}}", method: "GET", headers: { Authorization: "Bearer {{apiKey}}" } },
@@ -25,7 +50,7 @@ const builtinConfigs = {
   // Kimi 的 API Key 登录已并入「kimi-subscription」渠道（同渠道双登录），
   // 不再是独立渠道：扫码快照走订阅接口含月额度，API Key 走 usages 端点无月额度
   zai: { endpoint: 'https://open.bigmodel.cn/api/monitor/usage/quota/limit', windows: ['five_hour', 'weekly', 'monthly'], wasteWindows: ['weekly'], adapterMode: 'script', script: scripts.zai, variables: scriptVariables('https://open.bigmodel.cn/api/monitor/usage/quota/limit') },
-  deepseek: { endpoint: 'https://api.deepseek.com/user/balance', windows: ['balance'], wasteWindows: [], adapterMode: 'script', script: scripts.deepseek, variables: scriptVariables('https://api.deepseek.com/user/balance') },
+  deepseek: { endpoint: 'https://api.deepseek.com/user/balance', windows: ['balance_cny', 'balance_usd'], wasteWindows: [], adapterMode: 'script', builtinMigration: 'deepseek-currency-v2', script: scripts.deepseek, variables: scriptVariables('https://api.deepseek.com/user/balance') },
   wlb: {
     endpoint: 'https://codex.wlbclub.com/v1/usage', windows: ['daily', 'weekly'], wasteWindows: ['weekly'], adapterMode: 'standard', method: 'GET', auth: 'bearer', authHeader: 'Authorization', authPrefix: 'Bearer ', builtinMigration: 'wlb-standard-v2',
     responseRules: [

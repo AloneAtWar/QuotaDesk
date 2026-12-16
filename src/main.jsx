@@ -2,8 +2,8 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createRoot } from 'react-dom/client';
 import { createPortal, flushSync } from 'react-dom';
 import {
-  AppWindow, AlertCircle, Bell, BellOff, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft, ChevronRight, CircleGauge, CircleStop, Clock3, Cloud, Copy, Database, Download, Eye, ExternalLink, Globe, HelpCircle, History, LayoutGrid,
-  Ellipsis, Flame, KeyRound, Monitor, Play, Plus, Power, RefreshCw, Rows3, Settings2, ShieldCheck, SlidersHorizontal, Square, Bot,
+  AppWindow, AlertCircle, ArrowDown, ArrowUp, Bell, BellOff, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft, ChevronRight, CircleGauge, CircleStop, Clock3, Cloud, Copy, Database, Download, Eye, ExternalLink, Globe, GripVertical, HelpCircle, History, LayoutGrid,
+  Ellipsis, Flame, KeyRound, Monitor, Play, Plus, Power, RefreshCw, RotateCcw, Rows3, Settings2, ShieldCheck, SlidersHorizontal, Square, Bot,
   Pencil, Pin, QrCode, Sparkles, SquareTerminal, SunMoon, Tag, Trash2, TrendingUp, Trophy, UploadCloud, X, Zap, Bug,
 } from 'lucide-react';
 import { builtinLocalAnalysisDefaults, initialAccounts, providerCatalog, windowCatalog } from './data';
@@ -27,6 +27,8 @@ import { BoardPullRefreshIndicator } from './board-pull-refresh-indicator';
 import { accountRefreshFeedback, TransientToast, useTransientToast } from './transient-toast';
 import { buildRefreshQueues, getUpcomingRefreshItems } from './upcoming-refresh';
 import { isCycleWindowKey, wasteWindowLabel } from './waste-statistics';
+import { currencySymbol, isBalanceKey, normalizeBalanceHistoryPoints } from './balance-currency';
+import { isDefaultWidgetOrder, moveOrderIndex, orderWidgetWindows, resolveAccountWidgetOrderItems, widgetMeterShort, windowDisplayLabel } from './widget-window-order';
 import './styles.css';
 
 const formatReset = (resetAt) => {
@@ -82,7 +84,7 @@ const formatDisabledDuration = (iso) => {
   return `${Math.floor(minutes / 60)} 小时`;
 };
 
-const formatAmount = (meter) => meter.key === 'balance' || meter.unit !== '%' ? `${meter.unit === 'CNY' ? '¥' : meter.unit}${Number(meter.amount ?? meter.remaining).toFixed(2)}` : `${Math.round(meter.remaining)}%`;
+const formatAmount = (meter) => isBalanceKey(meter.key) || meter.unit !== '%' ? `${currencySymbol(meter.unit)}${Number(meter.amount ?? meter.remaining).toFixed(2)}` : `${Math.round(meter.remaining)}%`;
 // 百分比窗口只有带真实总量时才展示“剩 X / Y”；总量缺失、为 0 或就是 100 的纯百分比占位不算
 const hasRealQuotaNumbers = (amount, limit, unit = '%') => {
   const a = Number(amount);
@@ -552,9 +554,8 @@ export function Logo({ provider, size = 'md', interactive = true }) {
   >{provider?.logo && !failed ? <img src={provider.logo} alt="" onError={() => setFailed(true)} /> : provider?.monogram || '?'}</span>;
 }
 
-// 动态窗口（Antigravity 的单模型特例池 agy_pool_* 等）不在 windowCatalog 里，
-// label 由适配器随 meter 下发；目录条目优先，meter.label 兜底
-const windowLabel = (meter) => meter?.label || windowCatalog[meter?.key]?.label || meter?.key || '';
+// 动态窗口（Antigravity 的单模型特例池 agy_pool_* 等、多币种余额 balance_*）不在静态目录时兜底
+const windowLabel = (meter) => windowDisplayLabel(meter);
 
 // Antigravity 的池分组展示：同一池的 5h/7d 窗口合并为一行（Gemini 池、Claude/GPT 池、
 // Gemini 4 Argon 特例池各一行），行内按周期并列读数——5 个窗口平铺会把卡片撑爆
@@ -606,7 +607,7 @@ function MeterBar({ meter, compact = false }) {
       <span className="meter-fill" style={{ width: `${Math.max(0, Math.min(100, meter.remaining))}%` }} />
     </div>
     <div className="meter-line-foot">
-      <span className="meter-state">{meter.available === false ? <><AlertCircle size={12} /> {meter.error || '不可用'}</> : meter.key === 'balance' ? '可用余额' : '剩余额度'}</span>
+      <span className="meter-state">{meter.available === false ? <><AlertCircle size={12} /> {meter.error || '不可用'}</> : isBalanceKey(meter.key) ? '可用余额' : '剩余额度'}</span>
       <span className="reset-meta" title={formatResetAbsolute(meter.resetAt)}><Clock3 size={12} /> {formatReset(meter.resetAt)}</span>
     </div>
   </div>;
@@ -636,7 +637,7 @@ function RuleMarks({ meter, rules = [] }) {
 
 // Antigravity 池窗口排入既有周期序列：5h 池紧跟 five_hour、7d 池紧跟 weekly，
 // 环心默认展示最短周期（最先重置的量级）
-const durationOrder = { five_hour: 1, daily: 2, weekly: 3, monthly: 4, yearly: 4.6, mimo_plan: 4.5, balance: 5, agy_gemini_5h: 1.1, agy_claudegpt_5h: 1.2, agy_gemini_7d: 3.1, agy_claudegpt_7d: 3.2 };
+const durationOrder = { five_hour: 1, daily: 2, weekly: 3, monthly: 4, yearly: 4.6, mimo_plan: 4.5, balance: 5, balance_cny: 5.1, balance_usd: 5.2, agy_gemini_5h: 1.1, agy_claudegpt_5h: 1.2, agy_gemini_7d: 3.1, agy_claudegpt_7d: 3.2 };
 function ConcentricRings({ account }) {
   // 未知周期 key（Antigravity 的动态特例池等）兜底 99：排在已知周期之后，超 4 环时先被裁
   const meters = [...(account.windows || [])].sort((a, b) => ((durationOrder[b.key] || 99) - (durationOrder[a.key] || 99))).slice(0, 4);
@@ -671,7 +672,7 @@ function ResetTimeline({ accounts, providers }) {
   // 触屏没有悬停：点圆点钉住详情，再点一次或点空白处取消；悬停优先于点击展示
   const [tappedKey, setTappedKey] = useState(null);
   const points = useMemo(() => accounts.flatMap((account) => (account.windows || [])
-    .filter((meter) => meter.key !== 'balance' && meter.resetAt)
+    .filter((meter) => !isBalanceKey(meter.key) && meter.resetAt)
     .map((meter) => ({ account, meter, at: new Date(meter.resetAt).getTime() }))
     .filter((point) => !Number.isNaN(point.at))), [accounts]);
   const sortedPoints = useMemo(() => [...points].sort((a, b) => a.at - b.at), [points]);
@@ -859,13 +860,13 @@ function WindowsView({ accounts, providers, reminderRules, embedded = false, onO
 
 // 额度历史折线图：横轴时间、纵轴剩余额度（百分比窗口取 remaining，余额窗口取 amount），每个窗口维度一条线
 // Antigravity 池窗口的配色与窗口目录一致（Gemini 池青蓝系、Claude/GPT 池珊瑚琥珀系）
-const CHART_COLORS = { five_hour: 'var(--cyan)', daily: 'var(--sky)', weekly: 'var(--violet)', monthly: 'var(--coral)', yearly: 'var(--amber)', balance: 'var(--green)', mimo_plan: 'var(--coral)', gemini_pro: 'var(--sky)', gemini_flash: 'var(--cyan)', gemini_flash_lite: 'var(--green-deep)', agy_gemini_5h: 'var(--cyan)', agy_gemini_7d: 'var(--sky)', agy_claudegpt_5h: 'var(--coral)', agy_claudegpt_7d: 'var(--amber)' };
+const CHART_COLORS = { five_hour: 'var(--cyan)', daily: 'var(--sky)', weekly: 'var(--violet)', monthly: 'var(--coral)', yearly: 'var(--amber)', balance: 'var(--green)', balance_cny: 'var(--green)', balance_usd: 'var(--sky)', mimo_plan: 'var(--coral)', gemini_pro: 'var(--sky)', gemini_flash: 'var(--cyan)', gemini_flash_lite: 'var(--green-deep)', agy_gemini_5h: 'var(--cyan)', agy_gemini_7d: 'var(--sky)', agy_claudegpt_5h: 'var(--coral)', agy_claudegpt_7d: 'var(--amber)' };
 const CHART_FALLBACK_COLORS = ['var(--cyan)', 'var(--violet)', 'var(--coral)', 'var(--green)', 'var(--sky)'];
 const chartColor = (key, index) => CHART_COLORS[key] || CHART_FALLBACK_COLORS[index % CHART_FALLBACK_COLORS.length];
 // 动态窗口（agy_pool_*）没有固定配色：按 key 整体哈希取兜底色，同池在浪费图/趋势图间保持稳定
 const keyColor = (key) => CHART_COLORS[key] || CHART_FALLBACK_COLORS[[...String(key)].reduce((sum, char) => sum + char.charCodeAt(0), 0) % CHART_FALLBACK_COLORS.length];
 const chartValue = (sample) => sample.unit === '%' ? sample.remaining : Number(sample.amount ?? sample.remaining);
-const formatChartValue = (sample, value) => sample.unit === '%' ? `${Math.round(value)}%` : `${sample.unit === 'CNY' ? '¥' : sample.unit}${Number(value).toFixed(2)}`;
+const formatChartValue = (sample, value) => sample.unit === '%' ? `${Math.round(value)}%` : `${currencySymbol(sample.unit)}${Number(value).toFixed(2)}`;
 const formatChartNumber = (value) => Number.isInteger(value) ? String(value) : Number(value).toFixed(2);
 // 悬停详情：百分比之外带上具体数值（剩余 / 总量）；与卡片明细同规则，纯百分比窗口（总量缺失、为 0 或就是 100）没有额外数值，不显示
 const formatChartDetail = (sample) => {
@@ -1090,14 +1091,19 @@ function UsageChart({ points, hiddenKeys = [], rangeKey = '1d', onRangeKeyChange
   const paths = visibleKeys.map((key) => {
     const segments = [];
     let current = '';
+    let lastSampleAt = null;
     for (let index = 0; index < drawn.length; index++) {
       const point = drawn[index];
       const sample = point.windows?.[key];
-      // 与上一点的间隔超过断线阈值（程序关闭等无数据时段）时断开，不强行连线
-      const gapFromPrev = index > 0 ? new Date(point.at).getTime() - new Date(drawn[index - 1].at).getTime() : Infinity;
-      if (!sample || gapFromPrev > breakGapMs) { if (current) { segments.push(current); current = ''; } if (!sample) continue; }
-      const command = `${current ? 'L' : 'M'}${toX(new Date(point.at).getTime()).toFixed(1)},${toY(chartValue(sample)).toFixed(1)}`;
+      if (!sample) continue;
+      const pointAt = new Date(point.at).getTime();
+      // 同一窗口前后两个有效采样之间超过断线阈值（程序关闭等无数据时段）时断开，不强行连线；
+      // 仅穿插其他币种/窗口的采样点不打断本条折线
+      const gapFromPrev = lastSampleAt !== null ? pointAt - lastSampleAt : Infinity;
+      if (gapFromPrev > breakGapMs && current) { segments.push(current); current = ''; }
+      const command = `${current ? 'L' : 'M'}${toX(pointAt).toFixed(1)},${toY(chartValue(sample)).toFixed(1)}`;
       current += command;
+      lastSampleAt = pointAt;
     }
     if (current) segments.push(current);
     return { key, segments };
@@ -1563,6 +1569,7 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
   const [data, setData] = useState(null);
   const [empty, setEmpty] = useState(false);
   const [selectedDate, setSelectedDate] = useState('');
+  const [selectedCurrency, setSelectedCurrency] = useState(null);
   const [loading, setLoading] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState('');
@@ -1575,6 +1582,7 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
     setData(null);
     setEmpty(false);
     setSelectedDate('');
+    setSelectedCurrency(null);
   }, [account.id, reportedStatus]);
 
   useEffect(() => {
@@ -1620,6 +1628,14 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
   const sortedDays = useMemo(() => [...(data?.days || [])]
     .filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(String(day?.date || '')))
     .sort((left, right) => left.date.localeCompare(right.date)), [data]);
+  // 多币种账号（如 DeepSeek 同时有 CNY / USD 花费记录）：独立切换币种查看，绝不混算
+  const availableCurrencies = useMemo(() => {
+    const list = Array.isArray(data?.currencies) && data.currencies.length ? data.currencies : (data?.currency ? [data.currency] : []);
+    return [...new Set(list.filter(Boolean))];
+  }, [data]);
+  const activeCurrency = (selectedCurrency && availableCurrencies.includes(selectedCurrency))
+    ? selectedCurrency
+    : (data?.currency || availableCurrencies[0] || 'CNY');
   // 周期过滤(浪费 → 查看期间官方用量):逐日数据按周期覆盖的本地日期(含两端)裁剪,
   // 摘要卡改为从这些天本地汇总,不再展示服务端的全区间口径
   const period = periodFilter && Number.isFinite(periodFilter.fromMs) && Number.isFinite(periodFilter.toMs) && periodFilter.fromMs < periodFilter.toMs
@@ -1719,12 +1735,33 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
   // 参考图没有指标切换：热力图优先按 Token 着色（DeepSeek 等同时有金额数据的
   // 厂商也与其他厂商页统一口径），账号没有 Token 数据时才退回金额
   const metric = hasTokens ? 'tokens' : 'cost';
+  // 按当前选中的币种取当日金额：单币种直接用 day.cost；切换币种时从 day.costs 取对应币种
+  const dayCostOf = (day) => {
+    if (!day) return null;
+    if (activeCurrency === data.currency) return providerUsageHasNumber(day.cost) ? Number(day.cost) : null;
+    const found = Array.isArray(day.costs) ? day.costs.find((entry) => entry.currency === activeCurrency) : null;
+    if (found && providerUsageHasNumber(found.amount)) return Number(found.amount);
+    return day.coverage?.cost === false || day.cost === null ? null : 0;
+  };
   // 周期口径:花费 / Token / 峰值 / 连续天数都从周期内的逐日数据本地汇总
-  const periodDaySum = (field) => periodDays.reduce((sum, day) => sum + (providerUsageHasNumber(day?.[field]) ? Number(day[field]) : 0), 0);
+  const periodDaySum = (field) => periodDays.reduce((sum, day) => {
+    const val = field === 'cost' ? dayCostOf(day) : day?.[field];
+    return sum + (providerUsageHasNumber(val) ? Number(val) : 0);
+  }, 0);
+  const currencyListAmount = (list) => {
+    const found = Array.isArray(list) ? list.find((entry) => entry.currency === activeCurrency) : null;
+    return found && providerUsageHasNumber(found.amount) ? Number(found.amount) : null;
+  };
   // 花费卡片：DeepSeek 摘要的 totalCost 是账号累计花费；拿不到时退回区间累计
-  const accountTotalCost = providerUsageHasNumber(data.summary?.totalCost) ? data.summary.totalCost : null;
-  const rangeCostExact = providerUsageHasNumber(data.summary?.rangeCost) ? data.summary.rangeCost : null;
-  const rangeCostKnown = providerUsageHasNumber(data.summary?.knownRangeCost) ? data.summary.knownRangeCost : null;
+  const accountTotalCost = activeCurrency === data.currency
+    ? (providerUsageHasNumber(data.summary?.totalCost) ? data.summary.totalCost : null)
+    : currencyListAmount(data.summary?.totalCosts);
+  const rangeCostExact = activeCurrency === data.currency
+    ? (providerUsageHasNumber(data.summary?.rangeCost) ? data.summary.rangeCost : null)
+    : currencyListAmount(data.summary?.rangeCosts);
+  const rangeCostKnown = activeCurrency === data.currency
+    ? (providerUsageHasNumber(data.summary?.knownRangeCost) ? data.summary.knownRangeCost : null)
+    : (currencyListAmount(data.summary?.knownRangeCosts) ?? viewDays.reduce((sum, day) => sum + (dayCostOf(day) || 0), 0));
   const costTotal = period ? periodDaySum('cost')
     : accountTotalCost != null
       ? accountTotalCost
@@ -1740,8 +1777,6 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
       ? accountTotalTokens
       : (data.coverage?.tokens?.complete && tokensExact != null ? tokensExact : tokensKnown);
   const tokensLabel = period ? '期间消耗 Token' : accountTotalTokens != null || (data.coverage?.tokens?.complete && tokensExact != null) ? '累计消耗 Token' : '已覆盖区间 Token';
-  const values = viewDays.map((day) => day[metric]).filter(providerUsageHasNumber).map(Number);
-  const maxValue = Math.max(0, ...values);
   const firstDate = viewDays[0]?.date;
   const firstParts = String(firstDate || '').split('-').map(Number);
   const leading = firstParts.length === 3
@@ -1763,13 +1798,14 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
   const today = providerUsageToday(data.coverage?.timezoneOffsetSec);
   const dayLabel = selectedDay && selectedDay.date === today ? '当日' : `${selectedDay?.date || ''} `;
   const valueLabel = (day, selectedMetric = metric) => selectedMetric === 'cost'
-    ? formatProviderUsageCost(day?.cost, day?.currency || data.currency)
+    ? formatProviderUsageCost(dayCostOf(day), activeCurrency)
     : `${formatProviderUsageCount(day?.tokens, false)} Token`;
   // 热力图深度分级：基于重度 Coding Agent 用户的真实量级（日均 2000万-6000万 Token）
   // 固定阈值让颜色深度反映绝对使用量，不同天之间能看出明显波动
   const levelOf = (day) => {
-    if (!providerUsageHasNumber(day?.[metric])) return 'missing';
-    const value = Number(day[metric]);
+    const rawValue = metric === 'cost' ? dayCostOf(day) : day?.[metric];
+    if (!providerUsageHasNumber(rawValue)) return 'missing';
+    const value = Number(rawValue);
     if (value <= 0) return '0';
     if (metric === 'tokens') {
       // Token 口径（日均）：< 1000万 轻度 | 1000-3000万 中度 | 3000-8000万 重度 | > 8000万 极重度
@@ -1778,15 +1814,16 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
       if (value < 80_000_000) return '3';
       return '4';
     }
-    // 金额口径（¥/天）：< ¥30 轻度 | ¥30-100 中度 | ¥100-250 重度 | > ¥250 极重度
-    if (value < 30) return '1';
-    if (value < 100) return '2';
-    if (value < 250) return '3';
+    // 金额口径：USD 按约 1/7 汇率折算档位，CNY 保持原档位
+    const [t1, t2, t3] = activeCurrency === 'USD' ? [5, 15, 35] : [30, 100, 250];
+    if (value < t1) return '1';
+    if (value < t2) return '2';
+    if (value < t3) return '3';
     return '4';
   };
   const dayAriaLabel = (day) => [
     day.date,
-    providerUsageHasNumber(day.cost) ? `花费 ${valueLabel(day, 'cost')}` : '花费未覆盖',
+    providerUsageHasNumber(dayCostOf(day)) ? `花费 ${valueLabel(day, 'cost')}` : '花费未覆盖',
     providerUsageHasNumber(day.tokens) ? `Token ${valueLabel(day, 'tokens')}` : 'Token 未覆盖',
     providerUsageHasNumber(day.requests) ? `请求 ${formatProviderUsageCount(day.requests, false)}` : null,
   ].filter(Boolean).join('，');
@@ -1827,11 +1864,11 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
       : (hasTokens ? (viewDays.reduce((max, day) => Math.max(max, Number(day?.tokens) || 0), 0) || null) : null);
   // 峰值花费同样本地兜底：金额指标可用但摘要没给峰值时，从逐日花费取最大，
   // 花费卡在的地方峰值卡不缺位
-  const peakCost = period
-    ? (hasCost ? (viewDays.reduce((max, day) => Math.max(max, Number(day?.cost) || 0), 0) || null) : null)
+  const peakCost = period || activeCurrency !== data.currency
+    ? (hasCost ? (viewDays.reduce((max, day) => Math.max(max, Number(dayCostOf(day)) || 0), 0) || null) : null)
     : providerUsageHasNumber(data.summary?.peakDailyCost)
       ? Number(data.summary.peakDailyCost)
-      : (hasCost ? (viewDays.reduce((max, day) => Math.max(max, Number(day?.cost) || 0), 0) || null) : null);
+      : (hasCost ? (viewDays.reduce((max, day) => Math.max(max, Number(dayCostOf(day)) || 0), 0) || null) : null);
   const peakIsCost = metric === 'cost' && peakCost !== null;
   const peakReady = peakIsCost || peakTokens !== null;
   const peakDate = typeof data.summary?.peakDailyTokensDate === 'string' && data.summary.peakDailyTokensDate ? data.summary.peakDailyTokensDate : null;
@@ -1842,11 +1879,11 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
   const cardsWithoutStreak = [hasCost, hasTokens, peakReady, longestStreak !== null].filter(Boolean).length;
   const showStreak = streakDays !== null && (!copy.hideCurrentStreak || cardsWithoutStreak < 4);
   const summaryCards = [
-    hasCost && <div key="cost" className="provider-stat cost" title={formatProviderUsageCost(costTotal, data.currency)}>
+    hasCost && <div key="cost" className="provider-stat cost" title={formatProviderUsageCost(costTotal, activeCurrency)}>
       <span className="stat-icon"><Zap size={13} /></span>
       <div className="stat-copy">
         <span>{costLabel}</span>
-        <strong>{formatProviderUsageCost(costTotal, data.currency)}</strong>
+        <strong>{formatProviderUsageCost(costTotal, activeCurrency)}</strong>
       </div>
     </div>,
     hasTokens && <div key="tokens" className="provider-stat tokens" title={providerUsageHasNumber(tokensTotal) ? `${formatProviderUsageCount(tokensTotal, false)} Token` : ''}>
@@ -1860,7 +1897,7 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
       <span className="stat-icon"><TrendingUp size={13} /></span>
       <div className="stat-copy">
         <span>{peakIsCost ? '峰值花费' : '峰值 Token'}</span>
-        <strong>{peakIsCost ? formatProviderUsageCost(peakCost, data.currency) : formatProviderUsageSummaryTokens(peakTokens)}</strong>
+        <strong>{peakIsCost ? formatProviderUsageCost(peakCost, activeCurrency) : formatProviderUsageSummaryTokens(peakTokens)}</strong>
       </div>
     </div>,
     showStreak && <div key="streak" className="provider-stat streak" title="当前连续使用天数">
@@ -1883,6 +1920,9 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
     <div className="provider-usage-summary">{summaryCards}</div>
     <div className="provider-heatmap-head">
       <span className="provider-heatmap-title">{period ? '周期内使用热力图' : '近 1 年使用热力图'}</span>
+      {availableCurrencies.length > 1 && <div className="provider-currency-switch" role="group" aria-label="切换统计币种">
+        {availableCurrencies.map((cur) => <button key={cur} type="button" className={activeCurrency === cur ? 'active' : ''} aria-pressed={activeCurrency === cur} onClick={() => setSelectedCurrency(cur)}>{cur}</button>)}
+      </div>}
       <div className="provider-heatmap-legend" aria-hidden="true">
         <span>较少</span>{[0, 1, 2, 3, 4].map((level) => <i key={level} className={`provider-heatmap-cell level-${level}`} />)}<span>较多</span>
       </div>
@@ -1911,7 +1951,7 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
     </div>
     <div className="provider-day-card">
       {selectedDay ? <>
-        {hasCost && <div className="day-cell"><div><span>{dayLabel}花费</span><b>{providerUsageHasNumber(selectedDay.cost) ? valueLabel(selectedDay, 'cost') : '—'}</b></div></div>}
+        {hasCost && <div className="day-cell"><div><span>{dayLabel}花费</span><b>{providerUsageHasNumber(dayCostOf(selectedDay)) ? valueLabel(selectedDay, 'cost') : '—'}</b></div></div>}
         {hasTokens && <div className="day-cell"><div><span>{dayLabel}Token</span><b>{providerUsageHasNumber(selectedDay.tokens) ? formatProviderUsageSummaryTokens(selectedDay.tokens) : '—'}</b></div></div>}
         {hasRequests && <div className="day-cell"><div><span>{dayLabel}请求</span><b>{providerUsageHasNumber(selectedDay.requests) ? formatProviderUsageCount(selectedDay.requests, false) : '—'}</b></div></div>}
       </> : <span className="chart-detail-hint">点击热力图方格查看当日用量</span>}
@@ -2043,14 +2083,20 @@ function HistoryView({ account, provider, onBack, onProviderUsageState, settings
   const showLocalUsageEntry = localAnalysis.enabled;
   // 从浪费视图右键周期进入时,趋势 / 官方用量 / 本机页签都只统计该周期,切换页签保留
   const [localPeriod, setLocalPeriod] = useState(null);
+  // 存量多币种历史自动按币种归位（balance → balance_cny / balance_usd），
+  // 防止切换代理前后的人民币与美元余额连成同一条折线
+  const normalizedPoints = useMemo(
+    () => (points ? normalizeBalanceHistoryPoints(points, { splitBalanceByCurrency: account.providerId === 'deepseek' }) : null),
+    [points, account.providerId],
+  );
   // 趋势按时间戳过滤;区间含头不含尾,与浪费周期口径一致
   const trendPoints = useMemo(() => {
-    if (!localPeriod || !points) return points;
-    return points.filter((point) => {
+    if (!localPeriod || !normalizedPoints) return normalizedPoints;
+    return normalizedPoints.filter((point) => {
       const at = Date.parse(point.at);
       return Number.isFinite(at) && at >= localPeriod.fromMs && at < localPeriod.toMs;
     });
-  }, [points, localPeriod]);
+  }, [normalizedPoints, localPeriod]);
   const showWaste = view === 'waste' && wasteWindows.length > 0;
   const showProviderUsage = view === 'provider-usage' && showProviderUsageEntry;
   const showLocalUsage = view === 'local-usage' && showLocalUsageEntry;
@@ -2061,27 +2107,41 @@ function HistoryView({ account, provider, onBack, onProviderUsageState, settings
     if (view === 'local-usage' && !showLocalUsageEntry) setView('trend');
   }, [view, showLocalUsageEntry]);
   useEffect(() => {
+    setHiddenKeys([]);
+  }, [account.id]);
+  useEffect(() => {
     let active = true;
     if (!window.quotaDesk?.getHistory) { setPoints([]); return undefined; }
     window.quotaDesk.getHistory(account.id).then((rows) => { if (active) setPoints(rows || []); }).catch(() => { if (active) setPoints([]); });
     return () => { active = false; };
   }, [account.id, account.lastChecked]);
-  const legendKeys = useMemo(() => [...new Set((points || []).flatMap((point) => Object.keys(point.windows || {})))]
-    .sort((a, b) => (durationOrder[a] || 9) - (durationOrder[b] || 9)), [points]);
+  const legendKeys = useMemo(() => [...new Set((normalizedPoints || []).flatMap((point) => Object.keys(point.windows || {})))]
+    .sort((a, b) => (durationOrder[a] || 9) - (durationOrder[b] || 9)), [normalizedPoints]);
   // 图例上「已停更」的线：历史里出现过、但不在账号当前窗口里的键——最典型是套餐从包月
-  // 换成包年后停在切换点的「1个月」线；账号暂时没有窗口数据（轮询失败）时不标注
+  // 换成包年后停在切换点的「1个月」线，或切换代理曾出现过的另一种币种；账号暂时没有窗口数据（轮询失败）时不标注
   const staleWindowKeys = useMemo(() => {
     const active = account.windows?.length ? new Set(account.windows.map((item) => item.key)) : null;
     return active ? legendKeys.filter((key) => !active.has(key)) : [];
   }, [account.windows, legendKeys]);
+  // 若既有当前活跃的币种余额、又有历史上偶然出现的已停更币种余额，默认折叠停更币种以保持纵轴刻度清晰（点图例仍可随时展开）
+  const autoHiddenRef = useRef('');
+  useEffect(() => {
+    if (!normalizedPoints) return;
+    const signature = `${account.id}|${legendKeys.join(',')}|${staleWindowKeys.join(',')}`;
+    if (autoHiddenRef.current === signature) return;
+    autoHiddenRef.current = signature;
+    const hasActiveBalance = legendKeys.some((key) => isBalanceKey(key) && !staleWindowKeys.includes(key));
+    const staleBalances = hasActiveBalance ? staleWindowKeys.filter((key) => isBalanceKey(key)) : [];
+    if (staleBalances.length) setHiddenKeys((old) => [...new Set([...old, ...staleBalances])]);
+  }, [account.id, normalizedPoints, legendKeys, staleWindowKeys]);
   // 图例读数：每条线取它最近一次出现的值
   const latestSamples = useMemo(() => {
     const found = {};
-    for (const point of [...(points || [])].reverse()) {
+    for (const point of [...(normalizedPoints || [])].reverse()) {
       for (const key of legendKeys) if (!found[key] && point.windows?.[key]) found[key] = point.windows[key];
     }
     return found;
-  }, [points, legendKeys]);
+  }, [normalizedPoints, legendKeys]);
   // 点击图例开关对应折线，至少保留一条
   const toggleKey = (key) => setHiddenKeys((old) => {
     if (old.includes(key)) return old.filter((item) => item !== key);
@@ -2147,7 +2207,7 @@ function HistoryView({ account, provider, onBack, onProviderUsageState, settings
         {legendKeys.length > 0 && <div className="chart-legend">{legendKeys.map((key, index) => {
           const sample = latestSamples[key];
           const hidden = hiddenKeys.includes(key);
-          return <button type="button" key={key} className={hidden ? 'off' : ''} title={hidden ? '点击显示该折线' : '点击隐藏该折线'} onClick={() => toggleKey(key)}><i style={{ background: chartColor(key, index) }} />{windowCatalog[key]?.label || key}{staleWindowKeys.includes(key) && <small>已停更</small>}{sample && <em>{formatChartValue(sample, chartValue(sample))}</em>}</button>;
+          return <button type="button" key={key} className={hidden ? 'off' : ''} title={hidden ? '点击显示该折线' : '点击隐藏该折线'} onClick={() => toggleKey(key)}><i style={{ background: chartColor(key, index) }} />{windowDisplayLabel(key)}{staleWindowKeys.includes(key) && <small>已停更</small>}{sample && <em>{formatChartValue(sample, chartValue(sample))}</em>}</button>;
         })}<span className="legend-right">{trendPoints.length} 条记录</span></div>}
       </div>}</div>
     </section>
@@ -2335,7 +2395,7 @@ const refreshChipTone = (account, meter) => {
   if (meter.available === false) return 'spent';
   const remaining = Number(meter.remaining);
   if (meter.unit !== '%' || !Number.isFinite(remaining)) return '';
-  const capped = (account.windows || []).some((item) => item.key !== meter.key && item.key !== 'balance'
+  const capped = (account.windows || []).some((item) => item.key !== meter.key && !isBalanceKey(item.key)
     && item.unit === '%' && item.available !== false && Number(item.remaining) <= 0
     && (durationOrder[item.key] || 0) > (durationOrder[meter.key] || 0));
   if (capped || remaining <= 0) return 'spent';
@@ -2726,8 +2786,72 @@ function AccountRow({ account, provider, testing, onEdit, onTest, onToggleDisabl
   </div>;
 }
 
-function SettingsDrawer({ variant = 'desktop', accounts, providers, settings, setSettings, onClose, openModal, onDeleteAccount, onToggleAccountDisabled, onTestAccount, testingAccountId, onEditProvider, autoLaunch, onToggleAutoLaunch, appVersion, update, onOpenUpdate, onCheckUpdate, onClearHistory, runtime, onReopenOnboarding, onOpenDevTools, onExportData, onImportData, dataBusy, onSaveRemoteSettings, theme, setTheme, mode, setMode, onViewUsageArchive }) {
+// 账号浮窗额度顺序编辑器：根据账号当前实际存在的额度窗口个数展示，支持上下按钮与拖拽调整；
+// 浮窗按此顺序从左到右展示，空间不足时优先保留靠前的额度窗口。
+function WidgetWindowOrderEditor({ items = [], customOrder = null, onChange, compact = false, emptyText = '暂无可排序的额度窗口（同步后可按实际窗口排序）' }) {
+  const [dragKey, setDragKey] = useState(null);
+  const [overKey, setOverKey] = useState(null);
+  if (!items.length) return <div className="widget-order-hint">{emptyText}</div>;
+  const keys = items.map((item) => item.key);
+  const customized = !isDefaultWidgetOrder(items, customOrder);
+  const applyKeys = (nextKeys) => {
+    onChange?.(isDefaultWidgetOrder(items, nextKeys) ? null : nextKeys);
+  };
+  const move = (fromIndex, toIndex) => {
+    if (fromIndex === toIndex || toIndex < 0 || toIndex >= keys.length) return;
+    applyKeys(moveOrderIndex(keys, fromIndex, toIndex));
+  };
+  if (items.length === 1) {
+    const only = items[0];
+    return <div className={`widget-order-editor${compact ? ' compact' : ''}`}>
+      <div className="widget-order-item single">
+        <span className="widget-order-rank">1</span>
+        <span className="widget-order-label"><b>{windowLabel(only)}</b><small>{widgetMeterShort(only)}</small></span>
+        {only.remaining !== undefined && <em className="widget-order-reading">{formatAmount(only)}</em>}
+      </div>
+      <div className="widget-order-hint">当前仅 1 个额度窗口，无需排序</div>
+    </div>;
+  }
+  return <div className={`widget-order-editor${compact ? ' compact' : ''}`}>
+    <div className="widget-order-head">
+      <span>共 {items.length} 个窗口 · 空间不足时优先保留靠前项</span>
+      {customized && <button type="button" className="text-button widget-order-reset" onClick={() => onChange?.(null)}><RotateCcw size={11} /> 恢复默认</button>}
+    </div>
+    <div className="widget-order-list" role="list" aria-label="浮窗额度显示顺序">
+      {items.map((meter, index) => <div
+        key={meter.key}
+        role="listitem"
+        draggable
+        className={`widget-order-item${dragKey === meter.key ? ' dragging' : ''}${overKey === meter.key && dragKey && dragKey !== meter.key ? ' drag-over' : ''}`}
+        onDragStart={(event) => { setDragKey(meter.key); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', meter.key); }}
+        onDragOver={(event) => { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; if (overKey !== meter.key) setOverKey(meter.key); }}
+        onDragLeave={() => { if (overKey === meter.key) setOverKey(null); }}
+        onDrop={(event) => {
+          event.preventDefault();
+          const sourceKey = dragKey || event.dataTransfer.getData('text/plain');
+          const from = keys.indexOf(sourceKey);
+          setDragKey(null);
+          setOverKey(null);
+          if (from >= 0 && from !== index) move(from, index);
+        }}
+        onDragEnd={() => { setDragKey(null); setOverKey(null); }}
+      >
+        <span className="widget-order-grip" aria-hidden="true"><GripVertical size={12} /></span>
+        <span className="widget-order-rank">{index + 1}</span>
+        <span className="widget-order-label" title={windowLabel(meter)}><b>{windowLabel(meter)}</b><small>{widgetMeterShort(meter)}</small></span>
+        {meter.remaining !== undefined && <em className="widget-order-reading">{formatAmount(meter)}</em>}
+        <span className="widget-order-actions">
+          <button type="button" className="row-icon-button" disabled={index === 0} title="上移（靠前显示）" aria-label={`将 ${windowLabel(meter)} 上移`} onClick={() => move(index, index - 1)}><ArrowUp size={12} /></button>
+          <button type="button" className="row-icon-button" disabled={index === items.length - 1} title="下移（靠后显示）" aria-label={`将 ${windowLabel(meter)} 下移`} onClick={() => move(index, index + 1)}><ArrowDown size={12} /></button>
+        </span>
+      </div>)}
+    </div>
+  </div>;
+}
+
+function SettingsDrawer({ variant = 'desktop', accounts, providers, settings, setSettings, onClose, openModal, onDeleteAccount, onToggleAccountDisabled, onTestAccount, testingAccountId, onEditProvider, onUpdateAccountWidgetOrder, onFocusWidgetAccount, autoLaunch, onToggleAutoLaunch, appVersion, update, onOpenUpdate, onCheckUpdate, onClearHistory, runtime, onReopenOnboarding, onOpenDevTools, onExportData, onImportData, dataBusy, onSaveRemoteSettings, theme, setTheme, mode, setMode, onViewUsageArchive }) {
   const [category, setCategory] = useState('appearance');
+  const [orderAccountId, setOrderAccountId] = useState('');
   const drawerRef = useRef(null);
   const scrollRef = useRef(null);
   const categoryNavRef = useRef(null);
@@ -2782,6 +2906,13 @@ function SettingsDrawer({ variant = 'desktop', accounts, providers, settings, se
   const selectCategory = (key) => { setCategory(key); scrollRef.current?.scrollTo({ top: 0 }); };
   if (variant === 'remote') return <SharedSettingsPanel variant="remote" settings={settings} onSave={onSaveRemoteSettings} theme={theme} setTheme={setTheme} mode={mode} setMode={setMode} />;
   const proxyMode = ['direct', 'system', 'manual'].includes(settings.proxyMode) ? settings.proxyMode : 'system';
+  const orderableAccounts = accounts.filter((item) => !item.disabled);
+  const widgetOrderCandidates = orderableAccounts.length ? orderableAccounts : accounts;
+  const selectedOrderAccount = widgetOrderCandidates.find((item) => item.id === orderAccountId) || widgetOrderCandidates[0] || null;
+  const selectedOrderProvider = providers.find((item) => item.id === selectedOrderAccount?.providerId);
+  const selectedOrderItems = selectedOrderAccount
+    ? resolveAccountWidgetOrderItems(selectedOrderAccount, { cliProvider: isCliProvider(selectedOrderProvider), fallbackKeys: providerFormWindows(selectedOrderProvider) })
+    : [];
   const categories = [['appearance', '外观'], ['accounts', '账号'], ['monitoring', '监控'], ['data', '数据'], ['system', '系统']];
   const groups = [
     {
@@ -2795,8 +2926,8 @@ function SettingsDrawer({ variant = 'desktop', accounts, providers, settings, se
     {
       id: 'widget', category: 'appearance', title: '浮窗样式与轮换', icon: Monitor,
       summary: `${settings.widget ? '已开启' : '已关闭'} · 大小 ${Math.round(clampWidgetScale(settings.widgetScale) * 100)}% · 长度 ${Math.round(clampWidgetLength(settings.widgetLength) * 100)}%`,
-      help: <TitleHelp>长度只调整横向宽度（60%–150%）。浮窗会展示账号的全部额度窗口（含 1M）；空间不足时会逐级收起：标签先缩成小圆点再隐藏，倒计时按周期从长到短逐个隐藏，最后才收起最长周期的额度。只有一个额度窗口的账号通常不用收起任何内容；名称放不下时会显示省略号，悬停可查看完整内容。</TitleHelp>,
-      content: <section className="drawer-section"><Toggle checked={settings.widget} onChange={(value) => setSettings((old) => ({ ...old, widget: value }))} label="显示桌面浮窗" description="固定在桌面顶层，双击展开主窗口" /><Toggle checked={settings.widgetAutoScroll !== false} onChange={(value) => setSettings((old) => ({ ...old, widgetAutoScroll: value }))} label="自动轮换账号" description="关闭后固定当前账号，滚轮仍可切换" /><Toggle checked={motionAllowed(settings.widgetSwitchAnimation)} onChange={(value) => setSettings((old) => ({ ...old, widgetSwitchAnimation: value }))} label="切换动画" description="切换账号时纵向滚动，方向跟随滚轮" /><label className="size-slider"><span>大小</span><input type="range" min={80} max={300} step={5} value={Math.round(clampWidgetScale(settings.widgetScale) * 100)} onChange={(event) => setSettings((old) => ({ ...old, widgetScale: Number(event.target.value) / 100 }))} /><b>{Math.round(clampWidgetScale(settings.widgetScale) * 100)}%</b></label><label className="size-slider"><span>长度</span><input type="range" min={Math.round(WIDGET_MIN_LENGTH * 100)} max={Math.round(WIDGET_MAX_LENGTH * 100)} step={5} value={Math.round(clampWidgetLength(settings.widgetLength) * 100)} onChange={(event) => setSettings((old) => ({ ...old, widgetLength: Number(event.target.value) / 100 }))} /><b>{Math.round(clampWidgetLength(settings.widgetLength) * 100)}%</b></label><button type="button" className="text-button widget-reset" onClick={() => setSettings((old) => ({ ...old, widgetScale: 0.9, widgetLength: 0.9 }))}>恢复默认大小与长度</button><div className="widget-setting-preview"><div style={{ width: Math.round(WIDGET_BASE_SIZE.width * clampWidgetLength(settings.widgetLength)), maxWidth: '100%', margin: '0 auto' }}>{(() => { const previewAccount = accounts.find((item) => !item.disabled) ?? accounts[0]; return <WidgetRow account={previewAccount} provider={providers.find((item) => item.id === previewAccount?.providerId)} compact tagLimit={Number(settings.widgetTagLimit ?? 2)} length={clampWidgetLength(settings.widgetLength)} />; })()}</div></div><button className="primary-button full" onClick={() => setSettings((old) => ({ ...old, widgetPreview: true }))}><Eye size={15} /> 预览并调整</button></section>,
+      help: <TitleHelp>长度只调整横向宽度（60%–150%）。浮窗按账号的「浮窗额度顺序」展示全部额度窗口（Antigravity 默认 Gemini 池 5h / 7d 在前）；空间不足时会逐级收起：标签先缩成小圆点再隐藏，倒计时按顺序从后往前逐个隐藏，最后才收起靠后的额度。只有一个额度窗口的账号通常不用收起任何内容；名称放不下时会显示省略号，悬停可查看完整内容。</TitleHelp>,
+      content: <section className="drawer-section"><Toggle checked={settings.widget} onChange={(value) => setSettings((old) => ({ ...old, widget: value }))} label="显示桌面浮窗" description="固定在桌面顶层，双击展开主窗口" /><Toggle checked={settings.widgetAutoScroll !== false} onChange={(value) => setSettings((old) => ({ ...old, widgetAutoScroll: value }))} label="自动轮换账号" description="关闭后固定当前账号，滚轮仍可切换" /><Toggle checked={motionAllowed(settings.widgetSwitchAnimation)} onChange={(value) => setSettings((old) => ({ ...old, widgetSwitchAnimation: value }))} label="切换动画" description="切换账号时纵向滚动，方向跟随滚轮" /><label className="size-slider"><span>大小</span><input type="range" min={80} max={300} step={5} value={Math.round(clampWidgetScale(settings.widgetScale) * 100)} onChange={(event) => setSettings((old) => ({ ...old, widgetScale: Number(event.target.value) / 100 }))} /><b>{Math.round(clampWidgetScale(settings.widgetScale) * 100)}%</b></label><label className="size-slider"><span>长度</span><input type="range" min={Math.round(WIDGET_MIN_LENGTH * 100)} max={Math.round(WIDGET_MAX_LENGTH * 100)} step={5} value={Math.round(clampWidgetLength(settings.widgetLength) * 100)} onChange={(event) => setSettings((old) => ({ ...old, widgetLength: Number(event.target.value) / 100 }))} /><b>{Math.round(clampWidgetLength(settings.widgetLength) * 100)}%</b></label><button type="button" className="text-button widget-reset" onClick={() => setSettings((old) => ({ ...old, widgetScale: 0.9, widgetLength: 0.9 }))}>恢复默认大小与长度</button>{selectedOrderAccount && <div className="widget-order-section"><div className="setting-select"><span><b>浮窗额度顺序</b><small>按账号切换并调整展示顺序</small></span><select aria-label="选择要排序额度的账号" value={selectedOrderAccount.id} onChange={(event) => { const nextId = event.target.value; setOrderAccountId(nextId); onFocusWidgetAccount?.(nextId); }}>{widgetOrderCandidates.map((item) => { const itemProvider = providers.find((p) => p.id === item.providerId); const itemCount = resolveAccountWidgetOrderItems(item, { cliProvider: isCliProvider(itemProvider), fallbackKeys: providerFormWindows(itemProvider) }).length; return <option key={item.id} value={item.id}>{item.name}（{itemCount} 个窗口）</option>; })}</select></div><WidgetWindowOrderEditor items={selectedOrderItems} customOrder={selectedOrderAccount.widgetWindowOrder || null} compact onChange={(nextOrder) => { onFocusWidgetAccount?.(selectedOrderAccount.id); onUpdateAccountWidgetOrder?.(selectedOrderAccount.id, nextOrder); }} /></div>}<div className="widget-setting-preview"><div style={{ width: Math.round(WIDGET_BASE_SIZE.width * clampWidgetLength(settings.widgetLength)), maxWidth: '100%', margin: '0 auto' }}>{(() => { const previewAccount = selectedOrderAccount ?? accounts[0]; return <WidgetRow account={previewAccount} provider={providers.find((item) => item.id === previewAccount?.providerId)} compact tagLimit={Number(settings.widgetTagLimit ?? 2)} length={clampWidgetLength(settings.widgetLength)} />; })()}</div></div><button className="primary-button full" onClick={() => { if (selectedOrderAccount) onFocusWidgetAccount?.(selectedOrderAccount.id); setSettings((old) => ({ ...old, widgetPreview: true })); }}><Eye size={15} /> 预览并调整</button></section>,
     },
     {
       id: 'accounts', category: 'accounts', title: '账号与凭据', icon: ShieldCheck,
@@ -2878,11 +3009,16 @@ function WidgetScaledRow({ scale = 1, length = 1, children }) {
   return <div className="widget-scale-layer"><div className="widget-scale-frame" style={{ width: WIDGET_BASE_SIZE.width * clampWidgetLength(length) - 8 / scale, height: WIDGET_BASE_SIZE.height - 8 / scale, transform: `scale(${scale})` }}>{children}</div></div>;
 }
 
-// 浮窗内容自适应：账号的全部额度窗口（含 1M）都参与展示，按实际渲染宽度判断是否排得下；
-// 排不下时按 标签缩圆点 → 隐藏标签 → 逐个隐藏倒计时（最长周期先收）→ 收起草长周期额度 → 压缩名称宽度 逐级收起。
+// 浮窗内容自适应：账号的全部额度窗口按「浮窗额度顺序」展示（Antigravity 默认 Gemini 池 5h/7d 在前；
+// 可在设置里按账号自定义顺序），按实际渲染宽度判断是否排得下；
+// 排不下时按 标签缩圆点 → 隐藏标签 → 按顺序从后往前逐个隐藏倒计时 → 从后往前收起靠后额度 → 压缩名称宽度 逐级收起。
 // 只有一个额度窗口的账号通常无需收起任何内容；名称放不下时用省略号截断（悬停显示完整名称）。
 function WidgetRow({ account, provider, compact = false, tagLimit = 2, length = 1, onDoubleClick }) {
-  const allMeters = account?.windows || [];
+  const allMeters = useMemo(
+    () => orderWidgetWindows(account?.windows || [], account?.widgetWindowOrder),
+    [account?.windows, account?.widgetWindowOrder],
+  );
+  const meterOrderKey = allMeters.map((meter) => meter.key).join(',');
   const hasTag = tagLimit > 0 && (account?.tags || []).length > 0;
   const fullFit = useMemo(() => ({ tagMode: hasTag ? 2 : 0, smallHidden: 0, drop: 0, squeeze: false }), [hasTag]);
   const [fit, setFit] = useState(fullFit);
@@ -2893,8 +3029,8 @@ function WidgetRow({ account, provider, compact = false, tagLimit = 2, length = 
   const marqueeRef = useRef(null);
   const nameRef = useRef(null);
   const tagsRef = useRef(null);
-  // 长度 / 账号 / 子项数量变化时恢复完整展示，再按实际宽度重新逐级收起
-  const fitKey = `${length}|${account?.id}|${account?.lastChecked}|${allMeters.length}|${hasTag}`;
+  // 长度 / 账号 / 窗口顺序与数量变化时恢复完整展示，再按实际宽度重新逐级收起
+  const fitKey = `${length}|${account?.id}|${account?.lastChecked}|${meterOrderKey}|${hasTag}`;
   const fitKeyRef = useRef(fitKey);
   useLayoutEffect(() => {
     const measure = () => {
@@ -2931,8 +3067,8 @@ function WidgetRow({ account, provider, compact = false, tagLimit = 2, length = 
     return () => observer.disconnect();
   });
   if (!account) return null;
-  // 周期越长越先收起（1M → 7d → 5h），倒计时逐个隐藏，额度窗口至少保留一个
-  const dropPriority = [...allMeters].sort((a, b) => (durationOrder[b.key] || 9) - (durationOrder[a.key] || 9));
+  // 按浮窗顺序逆序收起：排在后面的额度先隐藏倒计时、再被收起，靠前的优先保留（至少保留一个）
+  const dropPriority = [...allMeters].reverse();
   const smallHiddenKeys = new Set(dropPriority.slice(0, fit.smallHidden).map((meter) => meter.key));
   const droppedKeys = new Set(dropPriority.slice(0, fit.drop).map((meter) => meter.key));
   const visibleMeters = allMeters.filter((meter) => !droppedKeys.has(meter.key));
@@ -2940,7 +3076,7 @@ function WidgetRow({ account, provider, compact = false, tagLimit = 2, length = 
   const pristine = fit.smallHidden === 0 && fit.drop === 0 && fit.tagMode === fullFit.tagMode;
   const marquee = pristine && length >= 0.98;
   const classes = ['widget-row', compact && 'compact', fit.tagMode === 1 && 'tag-dot', fit.squeeze && 'squeeze', !marquee && 'ellipsis'].filter(Boolean).join(' ');
-  return <div className={classes} ref={rowRef} title={account.lastError || account.name} onDoubleClick={onDoubleClick}><Logo provider={provider} size="sm" interactive={false} /><div className="widget-account-block" style={{ minWidth: fit.squeeze ? 0 : blockFloor.name + blockFloor.tag }}><span className="widget-account-marquee" ref={marqueeRef}><span className="widget-account" ref={nameRef}>{account.name}</span></span>{fit.tagMode > 0 && <span className="widget-tags" ref={tagsRef}>{(account.tags || []).slice(0, 1).map((tag) => <em key={tag} title={tag}>{tag}</em>)}</span>}</div><div className="widget-meters" ref={metersRef}>{visibleMeters.length ? visibleMeters.map((meter) => <span className={`widget-meter ${meter.available === false ? 'off' : ''} ${smallHiddenKeys.has(meter.key) ? 'hide-reset' : ''}`} key={meter.key}><b>{windowCatalog[meter.key]?.short}</b><em>{formatAmount(meter)}</em><small title={formatResetAbsolute(meter.resetAt)}>{formatResetCompact(meter.resetAt)}</small></span>) : <span className="widget-empty">等待同步</span>}</div><span className={`widget-live ${account.status === 'warning' ? 'warning' : ''}`}><i /></span></div>;
+  return <div className={classes} ref={rowRef} title={account.lastError || account.name} onDoubleClick={onDoubleClick}><Logo provider={provider} size="sm" interactive={false} /><div className="widget-account-block" style={{ minWidth: fit.squeeze ? 0 : blockFloor.name + blockFloor.tag }}><span className="widget-account-marquee" ref={marqueeRef}><span className="widget-account" ref={nameRef}>{account.name}</span></span>{fit.tagMode > 0 && <span className="widget-tags" ref={tagsRef}>{(account.tags || []).slice(0, 1).map((tag) => <em key={tag} title={tag}>{tag}</em>)}</span>}</div><div className="widget-meters" ref={metersRef}>{visibleMeters.length ? visibleMeters.map((meter) => <span className={`widget-meter ${meter.available === false ? 'off' : ''} ${smallHiddenKeys.has(meter.key) ? 'hide-reset' : ''}`} key={meter.key} title={`${windowLabel(meter)} · ${formatAmount(meter)}${meter.resetAt ? ` · ${formatResetAbsolute(meter.resetAt)}` : ''}`}><b>{widgetMeterShort(meter)}</b><em>{formatAmount(meter)}</em><small title={formatResetAbsolute(meter.resetAt)}>{formatResetCompact(meter.resetAt)}</small></span>) : <span className="widget-empty">等待同步</span>}</div><span className={`widget-live ${account.status === 'warning' ? 'warning' : ''}`}><i /></span></div>;
 }
 
 function WidgetPreview({ account, provider, onClose, tagLimit = 2, scale = 1, length = 1 }) {
@@ -3105,7 +3241,7 @@ function AccountModalV2({ providers, onClose, onSave, onTestDraft, embedded = fa
     try { await onSave({ providerId, name: name.trim() || provider?.name || '新账号', identity: identity.trim(), tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean), windowKeys: selected, credential: credential.trim(), endpoint: accountEndpoint, timeoutSeconds: clampAccountTimeout(timeoutSeconds), variables: publicVariables, secretVariables, connectUsageAfterSave: (autoConnect || (usageConnectVisible && connectUsageAfterSave)) }); }
     finally { setSaving(false); }
   };
-  const formFields = <>{!fixedProvider && <label className="field"><span>厂商</span><select value={providerId} onChange={(event) => { const next = selectableProviders.find((item) => item.id === event.target.value); setProviderId(event.target.value); setEndpoint(defaultEndpoint(next)); setSelected(providerWindowKeys(next)); setVariableValues(defaultVariableValues(next)); }}>{selectableProviders.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}<div className="form-grid"><label className="field"><span>账号名</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder={provider?.name || '账号名称'} /></label><label className="field"><span>标识</span><input value={identity} onChange={(event) => setIdentity(event.target.value)} placeholder="邮箱、用户名或币种" /></label></div><label className="field"><span>标签 <small>用逗号分隔，可留空</small></span><input value={tags} onChange={(event) => setTags(event.target.value)} placeholder="可留空，多个用逗号分隔" /></label>{!kimiKeyMode && !['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && <label className="field"><span>详细额度接口路径</span><input required value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder="https://api.example.com/v1/usage" /></label>}<div className="form-grid"><label className="field"><span>请求超时（秒）<small>5–120，默认 15；跨境或代理网络可调大</small></span><input type="number" min="5" max="120" value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(event.target.value)} /></label></div><div className="field"><span>额度窗口</span><div className="window-choice">{availableWindows.map((key) => <button type="button" key={key} className={`window-choice-item ${selected.includes(key) ? 'selected' : ''}`} onClick={() => toggle(key)}><span>{selected.includes(key) ? <Check size={14} /> : <span className="empty-check" />}</span>{windowCatalog[key]?.label || key}</button>)}</div></div>{variableDefinitions.length > 0 && <div className="adapter-config account-variables"><span className="eyebrow">厂商变量</span><div className="form-grid">{variableDefinitions.map((item) => <label className="field" key={item.key}><span>{item.label || item.key}{item.required && <small> 必填</small>}</span><input type={item.secret ? 'password' : 'text'} required={item.required} value={variableValues[item.key] ?? ''} onChange={(event) => setVariableValues((old) => ({ ...old, [item.key]: event.target.value }))} placeholder={item.defaultValue || item.key} /></label>)}</div></div>}{!['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && <label className="field"><span>{kimiKeyMode ? 'API Key' : credentialRequired ? 'API Token' : '凭据（可选）'}</span><input type="password" required={credentialRequired} value={credential} onChange={(event) => setCredential(event.target.value)} placeholder={kimiKeyMode ? 'API Key 只会加密保存在本机' : credentialRequired ? '凭据只会加密保存在本机' : '此接口无需凭据'} /></label>}{kimiKeyMode && <div className="adapter-note"><AlertCircle size={15} /><span>使用 API Key 登录无法获取到月额度（仅 5 小时 / 7 天窗口）；如需月订阅额度，可在添加后于「设置 → 账号与凭据」中编辑该账号并扫码登录（需与 API Key 为同一账号）。</span></div>}{testResult && <div className={`draft-test-result ${testResult.ok ? 'ok' : 'fail'}`}><span>{testResult.ok ? '测试通过' : '测试失败'} · {testResult.message}</span></div>}</>;
+  const formFields = <>{!fixedProvider && <label className="field"><span>厂商</span><select value={providerId} onChange={(event) => { const next = selectableProviders.find((item) => item.id === event.target.value); setProviderId(event.target.value); setEndpoint(defaultEndpoint(next)); setSelected(providerWindowKeys(next)); setVariableValues(defaultVariableValues(next)); }}>{selectableProviders.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}<div className="form-grid"><label className="field"><span>账号名</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder={provider?.name || '账号名称'} /></label><label className="field"><span>标识</span><input value={identity} onChange={(event) => setIdentity(event.target.value)} placeholder="邮箱、用户名或币种" /></label></div><label className="field"><span>标签 <small>用逗号分隔，可留空</small></span><input value={tags} onChange={(event) => setTags(event.target.value)} placeholder="可留空，多个用逗号分隔" /></label>{!kimiKeyMode && !['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && <label className="field"><span>详细额度接口路径</span><input required value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder="https://api.example.com/v1/usage" /></label>}<div className="form-grid"><label className="field"><span>请求超时（秒）<small>5–120，默认 15；跨境或代理网络可调大</small></span><input type="number" min="5" max="120" value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(event.target.value)} /></label></div><div className="field"><span>额度窗口{provider?.id === 'deepseek' && <small>可单选币种锁定口径，或双选按币种分列记录</small>}</span><div className="window-choice">{availableWindows.map((key) => <button type="button" key={key} className={`window-choice-item ${selected.includes(key) ? 'selected' : ''}`} onClick={() => toggle(key)}><span>{selected.includes(key) ? <Check size={14} /> : <span className="empty-check" />}</span>{windowDisplayLabel(key)}</button>)}</div></div>{variableDefinitions.length > 0 && <div className="adapter-config account-variables"><span className="eyebrow">厂商变量</span><div className="form-grid">{variableDefinitions.map((item) => <label className="field" key={item.key}><span>{item.label || item.key}{item.required && <small> 必填</small>}</span><input type={item.secret ? 'password' : 'text'} required={item.required} value={variableValues[item.key] ?? ''} onChange={(event) => setVariableValues((old) => ({ ...old, [item.key]: event.target.value }))} placeholder={item.defaultValue || item.key} /></label>)}</div></div>}{!['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && <label className="field"><span>{kimiKeyMode ? 'API Key' : credentialRequired ? 'API Token' : '凭据（可选）'}</span><input type="password" required={credentialRequired} value={credential} onChange={(event) => setCredential(event.target.value)} placeholder={kimiKeyMode ? 'API Key 只会加密保存在本机' : credentialRequired ? '凭据只会加密保存在本机' : '此接口无需凭据'} /></label>}{kimiKeyMode && <div className="adapter-note"><AlertCircle size={15} /><span>使用 API Key 登录无法获取到月额度（仅 5 小时 / 7 天窗口）；如需月订阅额度，可在添加后于「设置 → 账号与凭据」中编辑该账号并扫码登录（需与 API Key 为同一账号）。</span></div>}{testResult && <div className={`draft-test-result ${testResult.ok ? 'ok' : 'fail'}`}><span>{testResult.ok ? '测试通过' : '测试失败'} · {testResult.message}</span></div>}</>;
   const canRun = !((credentialRequired && !credential.trim()) || missingRequiredVariables || !selected.length || !accountEndpoint);
   const canSave = !(saving || (credentialRequired && !credential.trim()) || missingRequiredVariables || !selected.length || !accountEndpoint);
   const usageConnectOption = usageConnectVisible && usageCopy
@@ -3231,11 +3367,22 @@ function AccountEditModalV2({ account, provider, onClose, onSave, onTestDraft, o
   const [keyConfirmed, setKeyConfirmed] = useState(false);
   const variableDefinitions = providerVariableDefinitions(provider);
   const [variableValues, setVariableValues] = useState(() => Object.fromEntries(variableDefinitions.map((item) => [item.key, item.secret ? '' : (account.variables?.[item.key] ?? item.defaultValue ?? '')])));
-  const [selected, setSelected] = useState(account.windowKeys?.length ? account.windowKeys : (account.windows || []).map((item) => item.key));
   const availableWindows = isKimiApiKeyAccount(provider, account) ? KIMI_API_KEY_WINDOWS : providerWindowKeys(provider);
+  const [selected, setSelected] = useState(() => {
+    const initial = account.windowKeys?.length ? account.windowKeys : (account.windows || []).map((item) => item.key);
+    if (initial.includes('balance') && !initial.some((key) => String(key).startsWith('balance_')) && availableWindows.some((key) => String(key).startsWith('balance_'))) {
+      return [...initial.filter((key) => key !== 'balance'), ...availableWindows.filter((key) => String(key).startsWith('balance_'))];
+    }
+    return initial;
+  });
+  const [widgetWindowOrder, setWidgetWindowOrder] = useState(() => (Array.isArray(account.widgetWindowOrder) && account.widgetWindowOrder.length ? account.widgetWindowOrder : null));
   const toggle = (key) => setSelected((old) => old.includes(key) ? old.filter((item) => item !== key) : [...old, key]);
   // CLI 官方订阅的额度接口由专属适配器决定，账号上没有可编辑的接口路径与凭据
   const cliProvider = isCliProvider(provider);
+  const orderItems = useMemo(
+    () => resolveAccountWidgetOrderItems(account, { customOrder: widgetWindowOrder, selectedKeys: selected, cliProvider, fallbackKeys: availableWindows }),
+    [account, widgetWindowOrder, selected, cliProvider, availableWindows],
+  );
   // Kimi API Key 账号（无扫码快照）：可扫码登录升级为订阅模式，API Key 保留用于 cc-switch 导入去重
   const kimiKeyAccount = isKimiApiKeyAccount(provider, account);
   const accountEndpoint = cliProvider ? (account.endpoint || '') : provider?.requestConfig?.adapterMode === 'script' ? String(variableValues.endpoint || provider.requestConfig.endpoint || '') : endpoint.trim();
@@ -3263,8 +3410,8 @@ function AccountEditModalV2({ account, provider, onClose, onSave, onTestDraft, o
       setTestResult(await onTestDraft({ accountId: account.id, account: { ...account, endpoint: accountEndpoint, variables: publicVariables, windowKeys: selected, timeoutSeconds: clampAccountTimeout(timeoutSeconds) }, providerId: provider?.id, credential: credential.trim(), secretVariables }));
     } finally { setTesting(false); }
   };
-  const submit = async (event) => { event.preventDefault(); if (!name.trim() || (!cliProvider && !accountEndpoint) || !selected.length) return; if (keyChanged && !keyConfirmed) return; const { publicVariables, secretVariables } = splitVariableValues(provider, variableValues); setSaving(true); setSaveError(null); try { await onSave({ account, name: name.trim(), identity: identity.trim(), tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean), endpoint: accountEndpoint, windowKeys: selected, timeoutSeconds: clampAccountTimeout(timeoutSeconds), variables: publicVariables, secretVariables, credential: credential.trim() }); } catch (error) { setSaveError(error?.message || '保存失败，请稍后重试'); } finally { setSaving(false); } };
-  return <div className="modal-backdrop" onClick={onClose}><form className="modal" onSubmit={submit} onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><h2>编辑 {account.name}</h2></div></div><div className="form-grid"><label className="field"><span>账号名</span><input required value={name} onChange={(event) => setName(event.target.value)} /></label><label className="field"><span>标识</span><input value={identity} onChange={(event) => setIdentity(event.target.value)} /></label></div><label className="field"><span>标签 <small>用逗号分隔，可留空</small></span><input value={tags} onChange={(event) => setTags(event.target.value)} /></label>{!['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && !cliProvider && <label className="field"><span>详细额度接口路径</span><input required value={endpoint} onChange={(event) => setEndpoint(event.target.value)} /></label>}<div className="form-grid"><label className="field"><span>请求超时（秒）<small>5–120，默认 15；跨境或代理网络可调大</small></span><input type="number" min="5" max="120" value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(event.target.value)} placeholder="15" /></label></div><div className="field"><span>额度窗口</span><div className="window-choice">{availableWindows.map((key) => <button type="button" key={key} className={`window-choice-item ${selected.includes(key) ? 'selected' : ''}`} onClick={() => toggle(key)}><span>{selected.includes(key) ? <Check size={14} /> : <span className="empty-check" />}</span>{windowCatalog[key]?.label || key}</button>)}</div></div>{account.cliAuthSource === 'snapshot' && <div className="adapter-note"><ShieldCheck size={15} /><span>{cliProvider && (provider?.requestConfig?.adapterMode === 'kimi' || provider?.adapter === 'kimi') ? '该账号使用扫码导入的 Kimi 订阅登录快照：令牌由本应用自动续期；若登录在官方侧失效，请重新扫码「导入订阅登录」。' : cliProvider && (provider?.requestConfig?.adapterMode === 'copilot' || provider?.adapter === 'copilot') ? '该账号使用设备码授权的 GitHub 登录快照：令牌长期有效、无需续期；若授权被吊销或已改密，请重新「导入订阅登录」完成设备码授权。' : cliProvider && (provider?.requestConfig?.adapterMode === 'claude' || provider?.adapter === 'claude') ? (account.cliAuthIsolated ? '该账号使用独立登录的 Claude 快照：拥有独立刷新链，不触碰也不跟随本机 ~/.claude 登录；刷新凭据约有 30 天上限（续期不顺延），到期前点击下方重新登录即可。' : '该账号使用导入的 Claude 登录快照：令牌由本应用自动续期；本机 Claude Code 登录同一账号时会自动跟随其凭据。也可点击下方「重新登录 / 导入」切换为独立登录，避免与本机 CLI 共享刷新链。') : cliProvider && (provider?.requestConfig?.adapterMode === 'codex' || provider?.adapter === 'codex') && account.cliAuthIsolated ? '该账号使用独立登录的 ChatGPT 快照：令牌由本应用自动续期，不触碰也不依赖本机 ~/.codex/auth.json；若登录失效，点击下方「重新登录 / 导入」即可。' : '该账号使用独立的登录快照：令牌由本应用自动续期，不依赖本机 CLI 当前激活的 profile；若登录在官方侧失效，请重新登录后再次「导入订阅登录」。'}</span></div>}{claudeExpiry && <div className="adapter-note update-error"><Clock3 size={15} /><span>{onReloginCli && account.cliAuthSource === 'snapshot' ? claudeExpiry.note : claudeExpiry.titleReadOnly}</span></div>}{account.cliAuthSource === 'snapshot' && ['claude', 'codex', 'gemini', 'antigravity', 'grok', 'grokbot'].includes(provider?.requestConfig?.adapterMode || provider?.adapter) && onReloginCli && <div className="kimi-upgrade-card"><div className="adapter-note"><RefreshCw size={15} /><span>{adapterMode === 'antigravity' ? '手动替换底层凭据：可重新导入本机桌面版登录，或通过 agy CLI 独立登录 Google 账号覆盖快照（不影响桌面版当前账号）。' : adapterMode === 'codex' ? '手动替换底层凭据：可重新导入本机 ~/.codex 登录，或直接独立登录 ChatGPT 账号覆盖快照（不影响本机 Codex 当前账号）。' : adapterMode === 'claude' ? '手动替换底层凭据：可重新导入本机 ~/.claude 登录，或通过 claude CLI 在隔离目录独立登录覆盖快照（不覆盖本机当前账号）。' : '手动替换底层凭据：在本机 CLI 重新登录该账号后，点击右侧按钮把最新登录回写进快照（身份指纹随之一并更新）。'}</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onReloginCli}><RefreshCw size={13} /> {supportsIndependentLogin ? '重新登录 / 导入' : '重新导入本机登录'}</button></div>}{kimiKeyAccount && onScanLogin && <div className="kimi-upgrade-card"><div className="adapter-note"><QrCode size={15} /><span>该账号当前使用 API Key 查询额度，无法获取月订阅额度。可扫码登录切换为订阅模式（5 小时 / 7 天 / 月）；<b>请确保扫码账号与 API Key 属于同一用户，否则额度数据可能错乱</b>。扫码后 API Key 会保留（便于 cc-switch 导入时去重）。</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onScanLogin}><QrCode size={13} /> 扫码登录</button></div>}{variableDefinitions.length > 0 && <div className="adapter-config account-variables"><span className="eyebrow">厂商变量</span><div className="form-grid">{variableDefinitions.map((item) => <label className="field" key={item.key}><span>{item.label || item.key}{item.secret && <small> 留空保留原值</small>}</span><input type={item.secret ? 'password' : 'text'} required={item.required && !item.secret} value={variableValues[item.key] ?? ''} onChange={(event) => { const value = event.target.value; setVariableValues((old) => ({ ...old, [item.key]: value })); if (item.secret) setKeyConfirmed(false); }} placeholder={item.secret ? '未修改' : (item.defaultValue || item.key)} /></label>)}</div></div>}{credentialEditable && <label className="field"><span>{kimiKeyAccount ? 'API Key' : '凭据 / API Token'} <small>留空保留原值</small></span><div className="input-with-icon"><KeyRound size={15} /><input type="password" value={credential} onChange={(event) => { setCredential(event.target.value); setKeyConfirmed(false); }} placeholder="需要更换时再输入" /></div></label>}{antigravityManaged && <div className="adapter-note"><ShieldCheck size={15} /><span>该账号的登录态来自本机 Antigravity 桌面版（Windows 凭据管理器），没有可填写的 API Key；如登录已失效，请在 Antigravity 中重新登录。</span></div>}<ProviderUsageConnectionCard account={account} provider={provider} onState={onProviderUsageState} />{testResult && <div className={`draft-test-result ${testResult.ok ? 'ok' : 'fail'}`}><span>{testResult.ok ? '测试通过' : '测试失败'} · {testResult.message}</span></div>}{saveError && <div className="draft-test-result fail"><span>保存失败 · {saveError}</span></div>}{keyChanged && <div className="key-change-confirm"><div className="adapter-note key-change-note"><AlertCircle size={15} /><span>你修改了 API Key / 凭据：若新 Key 与原账号不属于同一个账号，该账号的额度与历史数据可能错乱。若确实换了账号，建议停用当前账号并另建新账号，而不是直接覆盖保存。</span></div><label className="key-change-check"><input type="checkbox" checked={keyConfirmed} onChange={(event) => setKeyConfirmed(event.target.checked)} />我已确认新 API Key 无误（属于同一账号），继续保存</label></div>}<div className="modal-actions"><button type="button" className="outline-button" onClick={onClose}>取消</button><button type="button" className="outline-button" disabled={testing || !name.trim() || (!cliProvider && !accountEndpoint) || !selected.length} onClick={runTest}>{testing ? '测试中…' : '测试'}</button><button className="primary-button" disabled={saving || !selected.length || (keyChanged && !keyConfirmed)}>{saving ? '正在保存' : '保存'}</button></div></form></div>;
+  const submit = async (event) => { event.preventDefault(); if (!name.trim() || (!cliProvider && !accountEndpoint) || !selected.length) return; if (keyChanged && !keyConfirmed) return; const { publicVariables, secretVariables } = splitVariableValues(provider, variableValues); setSaving(true); setSaveError(null); const normalizedWidgetOrder = widgetWindowOrder && !isDefaultWidgetOrder(orderItems, widgetWindowOrder) ? widgetWindowOrder : undefined; try { await onSave({ account, name: name.trim(), identity: identity.trim(), tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean), endpoint: accountEndpoint, windowKeys: selected, widgetWindowOrder: normalizedWidgetOrder, timeoutSeconds: clampAccountTimeout(timeoutSeconds), variables: publicVariables, secretVariables, credential: credential.trim() }); } catch (error) { setSaveError(error?.message || '保存失败，请稍后重试'); } finally { setSaving(false); } };
+  return <div className="modal-backdrop" onClick={onClose}><form className="modal" onSubmit={submit} onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><h2>编辑 {account.name}</h2></div></div><div className="form-grid"><label className="field"><span>账号名</span><input required value={name} onChange={(event) => setName(event.target.value)} /></label><label className="field"><span>标识</span><input value={identity} onChange={(event) => setIdentity(event.target.value)} /></label></div><label className="field"><span>标签 <small>用逗号分隔，可留空</small></span><input value={tags} onChange={(event) => setTags(event.target.value)} /></label>{!['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && !cliProvider && <label className="field"><span>详细额度接口路径</span><input required value={endpoint} onChange={(event) => setEndpoint(event.target.value)} /></label>}<div className="form-grid"><label className="field"><span>请求超时（秒）<small>5–120，默认 15；跨境或代理网络可调大</small></span><input type="number" min="5" max="120" value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(event.target.value)} placeholder="15" /></label></div><div className="field"><span>额度窗口{provider?.id === 'deepseek' && <small>可单选币种锁定口径，或双选按币种分列记录</small>}</span><div className="window-choice">{availableWindows.map((key) => <button type="button" key={key} className={`window-choice-item ${selected.includes(key) ? 'selected' : ''}`} onClick={() => toggle(key)}><span>{selected.includes(key) ? <Check size={14} /> : <span className="empty-check" />}</span>{windowDisplayLabel(key)}</button>)}</div></div><div className="field"><span>浮窗额度顺序 <small>按当前实际额度窗口排序</small></span><WidgetWindowOrderEditor items={orderItems} customOrder={widgetWindowOrder} onChange={setWidgetWindowOrder} /></div>{account.cliAuthSource === 'snapshot' && <div className="adapter-note"><ShieldCheck size={15} /><span>{cliProvider && (provider?.requestConfig?.adapterMode === 'kimi' || provider?.adapter === 'kimi') ? '该账号使用扫码导入的 Kimi 订阅登录快照：令牌由本应用自动续期；若登录在官方侧失效，请重新扫码「导入订阅登录」。' : cliProvider && (provider?.requestConfig?.adapterMode === 'copilot' || provider?.adapter === 'copilot') ? '该账号使用设备码授权的 GitHub 登录快照：令牌长期有效、无需续期；若授权被吊销或已改密，请重新「导入订阅登录」完成设备码授权。' : cliProvider && (provider?.requestConfig?.adapterMode === 'claude' || provider?.adapter === 'claude') ? (account.cliAuthIsolated ? '该账号使用独立登录的 Claude 快照：拥有独立刷新链，不触碰也不跟随本机 ~/.claude 登录；刷新凭据约有 30 天上限（续期不顺延），到期前点击下方重新登录即可。' : '该账号使用导入的 Claude 登录快照：令牌由本应用自动续期；本机 Claude Code 登录同一账号时会自动跟随其凭据。也可点击下方「重新登录 / 导入」切换为独立登录，避免与本机 CLI 共享刷新链。') : cliProvider && (provider?.requestConfig?.adapterMode === 'codex' || provider?.adapter === 'codex') && account.cliAuthIsolated ? '该账号使用独立登录的 ChatGPT 快照：令牌由本应用自动续期，不触碰也不依赖本机 ~/.codex/auth.json；若登录失效，点击下方「重新登录 / 导入」即可。' : '该账号使用独立的登录快照：令牌由本应用自动续期，不依赖本机 CLI 当前激活的 profile；若登录在官方侧失效，请重新登录后再次「导入订阅登录」。'}</span></div>}{claudeExpiry && <div className="adapter-note update-error"><Clock3 size={15} /><span>{onReloginCli && account.cliAuthSource === 'snapshot' ? claudeExpiry.note : claudeExpiry.titleReadOnly}</span></div>}{account.cliAuthSource === 'snapshot' && ['claude', 'codex', 'gemini', 'antigravity', 'grok', 'grokbot'].includes(provider?.requestConfig?.adapterMode || provider?.adapter) && onReloginCli && <div className="kimi-upgrade-card"><div className="adapter-note"><RefreshCw size={15} /><span>{adapterMode === 'antigravity' ? '手动替换底层凭据：可重新导入本机桌面版登录，或通过 agy CLI 独立登录 Google 账号覆盖快照（不影响桌面版当前账号）。' : adapterMode === 'codex' ? '手动替换底层凭据：可重新导入本机 ~/.codex 登录，或直接独立登录 ChatGPT 账号覆盖快照（不影响本机 Codex 当前账号）。' : adapterMode === 'claude' ? '手动替换底层凭据：可重新导入本机 ~/.claude 登录，或通过 claude CLI 在隔离目录独立登录覆盖快照（不覆盖本机当前账号）。' : '手动替换底层凭据：在本机 CLI 重新登录该账号后，点击右侧按钮把最新登录回写进快照（身份指纹随之一并更新）。'}</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onReloginCli}><RefreshCw size={13} /> {supportsIndependentLogin ? '重新登录 / 导入' : '重新导入本机登录'}</button></div>}{kimiKeyAccount && onScanLogin && <div className="kimi-upgrade-card"><div className="adapter-note"><QrCode size={15} /><span>该账号当前使用 API Key 查询额度，无法获取月订阅额度。可扫码登录切换为订阅模式（5 小时 / 7 天 / 月）；<b>请确保扫码账号与 API Key 属于同一用户，否则额度数据可能错乱</b>。扫码后 API Key 会保留（便于 cc-switch 导入时去重）。</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onScanLogin}><QrCode size={13} /> 扫码登录</button></div>}{variableDefinitions.length > 0 && <div className="adapter-config account-variables"><span className="eyebrow">厂商变量</span><div className="form-grid">{variableDefinitions.map((item) => <label className="field" key={item.key}><span>{item.label || item.key}{item.secret && <small> 留空保留原值</small>}</span><input type={item.secret ? 'password' : 'text'} required={item.required && !item.secret} value={variableValues[item.key] ?? ''} onChange={(event) => { const value = event.target.value; setVariableValues((old) => ({ ...old, [item.key]: value })); if (item.secret) setKeyConfirmed(false); }} placeholder={item.secret ? '未修改' : (item.defaultValue || item.key)} /></label>)}</div></div>}{credentialEditable && <label className="field"><span>{kimiKeyAccount ? 'API Key' : '凭据 / API Token'} <small>留空保留原值</small></span><div className="input-with-icon"><KeyRound size={15} /><input type="password" value={credential} onChange={(event) => { setCredential(event.target.value); setKeyConfirmed(false); }} placeholder="需要更换时再输入" /></div></label>}{antigravityManaged && <div className="adapter-note"><ShieldCheck size={15} /><span>该账号的登录态来自本机 Antigravity 桌面版（Windows 凭据管理器），没有可填写的 API Key；如登录已失效，请在 Antigravity 中重新登录。</span></div>}<ProviderUsageConnectionCard account={account} provider={provider} onState={onProviderUsageState} />{testResult && <div className={`draft-test-result ${testResult.ok ? 'ok' : 'fail'}`}><span>{testResult.ok ? '测试通过' : '测试失败'} · {testResult.message}</span></div>}{saveError && <div className="draft-test-result fail"><span>保存失败 · {saveError}</span></div>}{keyChanged && <div className="key-change-confirm"><div className="adapter-note key-change-note"><AlertCircle size={15} /><span>你修改了 API Key / 凭据：若新 Key 与原账号不属于同一个账号，该账号的额度与历史数据可能错乱。若确实换了账号，建议停用当前账号并另建新账号，而不是直接覆盖保存。</span></div><label className="key-change-check"><input type="checkbox" checked={keyConfirmed} onChange={(event) => setKeyConfirmed(event.target.checked)} />我已确认新 API Key 无误（属于同一账号），继续保存</label></div>}<div className="modal-actions"><button type="button" className="outline-button" onClick={onClose}>取消</button><button type="button" className="outline-button" disabled={testing || !name.trim() || (!cliProvider && !accountEndpoint) || !selected.length} onClick={runTest}>{testing ? '测试中…' : '测试'}</button><button className="primary-button" disabled={saving || !selected.length || (keyChanged && !keyConfirmed)}>{saving ? '正在保存' : '保存'}</button></div></form></div>;
 }
 
 function ProviderModalV2({ provider, onClose, onSave }) {
@@ -5723,12 +5870,25 @@ function App() {
       setToast({ id: Date.now(), ok: false, message: `账号已保存；官方用量连接失败：${error?.message || '请稍后重试'}` });
     }
   };
-  const updateAccount = async ({ account, name, identity, tags, endpoint, windowKeys, timeoutSeconds, variables, secretVariables, credential }) => {
+  const updateAccount = async ({ account, name, identity, tags, endpoint, windowKeys, widgetWindowOrder, timeoutSeconds, variables, secretVariables, credential }) => {
+    const cleanedOrder = Array.isArray(widgetWindowOrder) && widgetWindowOrder.length ? widgetWindowOrder : undefined;
     const nextAccounts = accounts.map((item) => {
       if (item.id !== account.id) return item;
       // 标识被用户改过（含清空）就锁定：CLI 账号轮询的自动回填（cliIdentityPatch）从此尊重用户值
       const identityChanged = identity !== (item.identity ?? '');
-      return { ...item, name, identity, tags, endpoint, variables: variables || {}, windowKeys, timeoutSeconds: clampAccountTimeout(timeoutSeconds), ...(identityChanged ? { identityLocked: true } : {}) };
+      const { widgetWindowOrder: _oldOrder, ...rest } = item;
+      return {
+        ...rest,
+        name,
+        identity,
+        tags,
+        endpoint,
+        variables: variables || {},
+        windowKeys,
+        ...(cleanedOrder ? { widgetWindowOrder: cleanedOrder } : {}),
+        timeoutSeconds: clampAccountTimeout(timeoutSeconds),
+        ...(identityChanged ? { identityLocked: true } : {}),
+      };
     });
     if (bridge) {
       // 凭据/API Key 允许更换：credential 传空表示保留原值，密钥变量同样只覆盖填了值的项
@@ -5739,6 +5899,24 @@ function App() {
     }
     setAccounts(nextAccounts);
     setModal(null);
+  };
+  const updateAccountWidgetOrder = async (accountId, widgetWindowOrder) => {
+    const cleanedOrder = Array.isArray(widgetWindowOrder) && widgetWindowOrder.length ? widgetWindowOrder : undefined;
+    const nextAccounts = accounts.map((item) => {
+      if (item.id !== accountId) return item;
+      const { widgetWindowOrder: _oldOrder, ...rest } = item;
+      return cleanedOrder ? { ...rest, widgetWindowOrder: cleanedOrder } : rest;
+    });
+    setAccounts(nextAccounts);
+    if (bridge) {
+      const state = serializableState({ accounts: nextAccounts });
+      lastSaved.current = JSON.stringify(state);
+      await bridge.saveState(state);
+    }
+  };
+  const focusWidgetAccount = (accountId) => {
+    const targetIndex = activeAccounts.findIndex((item) => item.id === accountId);
+    if (targetIndex >= 0) setWidgetIndex(targetIndex);
   };
   const deleteAccount = (account) => setConfirmState({
     title: `删除账号「${account.name}」？`,
@@ -5930,7 +6108,7 @@ function App() {
       }} onDeleteAccount={deleteAccount} onFinish={finishOnboarding} /> : accounts.length === 0 ? <EmptyWorkspace onAddAccount={() => setModal('account')} onOpenSettings={() => setSettingsOpen(true)} onImport={window.quotaDesk?.scanCcswitchImport ? () => setModal('import-ccswitch') : undefined} /> : historyAccount ? <HistoryView account={historyAccount} provider={providers.find((item) => item.id === historyAccount.providerId)} onBack={closeHistory} onProviderUsageState={applyProviderUsageState} settings={settings} setSettings={setSettings} onToast={setToast} /> : <StatusView accounts={accounts} providers={providers} reminderRules={settings.alerts === false ? [] : settings.reminderRules} mode={overviewMode} onModeChange={setOverviewMode} runtime={runtime} onTestAccount={testAccount} testingAccountId={testingAccountId} testResults={testResults} onOpenSettings={() => setSettingsOpen(true)} lastSync={lastSync} onRefresh={refreshAll} refreshing={refreshing} onOpenHistory={openHistory} onReorderAccounts={reorderAccounts} sortWeights={{ fiveHourRemaining: settings.periodSort5hRemaining, otherRemaining: settings.periodSortLongRemaining }} onRelogin={(account) => { const provider = providers.find((item) => item.id === account.providerId); const kind = reloginChannel(provider)?.kind || 'kimi'; setModal({ type: `${kind}-relogin`, account }); }} />}</ErrorBoundary></div>
     </main>
     {settings.showUpcomingRefresh !== false && !inUsageView && !onboardOpen && !historyAccount && accounts.length > 0 && <UpcomingRefreshBar accounts={accounts} providers={providers} onOpenHistory={openHistory} />}
-    {settingsOpen && <SettingsDrawer accounts={accounts} providers={providers} settings={settings} setSettings={setSettings} onClose={() => setSettingsOpen(false)} openModal={setModal} onDeleteAccount={deleteAccount} onToggleAccountDisabled={toggleAccountDisabled} onTestAccount={testAccount} testingAccountId={testingAccountId} onEditProvider={editProvider} autoLaunch={autoLaunch} onToggleAutoLaunch={toggleAutoLaunch} appVersion={appVersion} update={update} onOpenUpdate={() => setUpdateOpen(true)} onCheckUpdate={onCheckUpdate} onClearHistory={clearHistory} runtime={runtime} onExportData={exportData} onImportData={importData} dataBusy={dataBusy} onViewUsageArchive={(source) => { setSettingsOpen(false); setHistoryAccountId(null); setOverviewMode('local-usage'); setLocalUsageSource(source); }} onReopenOnboarding={() => { setSettingsOpen(false); setHistoryAccountId(null); setOnboardOpen(true); }} onOpenDevTools={bridge?.toggleDevTools ? () => bridge.toggleDevTools() : null} />}
+    {settingsOpen && <SettingsDrawer accounts={accounts} providers={providers} settings={settings} setSettings={setSettings} onClose={() => setSettingsOpen(false)} openModal={setModal} onDeleteAccount={deleteAccount} onToggleAccountDisabled={toggleAccountDisabled} onTestAccount={testAccount} testingAccountId={testingAccountId} onEditProvider={editProvider} onUpdateAccountWidgetOrder={updateAccountWidgetOrder} onFocusWidgetAccount={focusWidgetAccount} autoLaunch={autoLaunch} onToggleAutoLaunch={toggleAutoLaunch} appVersion={appVersion} update={update} onOpenUpdate={() => setUpdateOpen(true)} onCheckUpdate={onCheckUpdate} onClearHistory={clearHistory} runtime={runtime} onExportData={exportData} onImportData={importData} dataBusy={dataBusy} onViewUsageArchive={(source) => { setSettingsOpen(false); setHistoryAccountId(null); setOverviewMode('local-usage'); setLocalUsageSource(source); }} onReopenOnboarding={() => { setSettingsOpen(false); setHistoryAccountId(null); setOnboardOpen(true); }} onOpenDevTools={bridge?.toggleDevTools ? () => bridge.toggleDevTools() : null} />}
     {confirmState && <ConfirmModal confirm={confirmState} onClose={() => setConfirmState(null)} />}
     {updateOpen && update && <UpdateModal update={update} version={appVersion} onIgnore={ignoreUpdate} onClose={() => setUpdateOpen(false)} />}
     {settings.widgetPreview && <WidgetPreview account={currentWidgetAccount} provider={currentWidgetProvider} tagLimit={Number(settings.widgetTagLimit ?? 2)} scale={settings.widgetScale} length={settings.widgetLength} onClose={() => setSettings((old) => ({ ...old, widgetPreview: false }))} />}

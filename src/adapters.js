@@ -29,13 +29,25 @@ export const adapterDefinitions = {
   deepseek: {
     ...adapterRegistry.deepseek,
     normalize(payload) {
-      const rows = Array.isArray(payload?.balance_infos) ? payload.balance_infos : [];
-      return rows.map((item) => windowResult('balance', 100, 100, item.currency || 'CNY', null, {
-        amount: numeric(item.total_balance),
-        limitAmount: numeric(item.total_balance),
-        available: payload?.is_available !== false,
-        error: payload?.is_available === false ? '余额不可用' : undefined,
-      }));
+      const rank = { CNY: 0, USD: 1 };
+      const byCur = new Map();
+      for (const item of Array.isArray(payload?.balance_infos) ? payload.balance_infos : []) {
+        if (!item || typeof item !== 'object') continue;
+        const raw = String(item.currency || 'CNY').trim().toUpperCase();
+        const cur = raw === 'RMB' || raw === '¥' || raw === '￥' ? 'CNY' : raw === '$' ? 'USD' : (raw || 'CNY');
+        const amount = numeric(item.total_balance);
+        const prev = byCur.get(cur);
+        if (!prev || amount > prev.amount) byCur.set(cur, { cur, amount });
+      }
+      return [...byCur.values()]
+        .sort((a, b) => (rank[a.cur] ?? 9) - (rank[b.cur] ?? 9) || a.cur.localeCompare(b.cur))
+        .map(({ cur, amount }) => windowResult(`balance_${cur.toLowerCase()}`, 100, 100, cur, null, {
+          amount,
+          limitAmount: amount,
+          available: payload?.is_available !== false,
+          error: payload?.is_available === false ? '余额不可用' : undefined,
+          ...(cur !== 'CNY' && cur !== 'USD' ? { label: `余额 (${cur})` } : {}),
+        }));
     },
   },
   wlb: {
