@@ -1,6 +1,6 @@
 const { resolveCliAuth, refreshTokenOf, accessTokenExpiryMs, fetchWithCliAuth, __grok: cliGrok } = require('./cli-auth.cjs');
-const { fetchMimoSnapshot, mimoCookieHeader, ProviderUsageError, PROVIDER_USAGE_AUTH_KEY } = require('./provider-usage.cjs');
-const { extractDeepSeekBalanceRows, filterAccountWindows, isBalanceKey } = require('./deepseek-balance.cjs');
+const { fetchMimoSnapshot, fetchMimoApiSnapshot, normalizeMimoApiKey, mimoCookieHeader, ProviderUsageError, PROVIDER_USAGE_AUTH_KEY } = require('./provider-usage.cjs');
+const { extractDeepSeekBalanceRows, filterAccountWindows, isBalanceKey, balanceKeyForCurrency } = require('./deepseek-balance.cjs');
 
 const reauthRequiredError = (message) => Object.assign(new Error(message), { authStatus: 'reauth_required' });
 const authStatusForPollError = (error) => error?.authStatus === 'reauth_required' ? 'reauth_required' : 'temporary_error';
@@ -381,12 +381,11 @@ async function queryAccountOnce(account, provider, credential, fetcher = fetch, 
     if (config.adapterMode === 'grokbot') return queryGrokBotUsage(fetcher, meter, timeoutMs, cliContext);
     return queryGeminiQuota(fetcher, meter, timeoutMs, cliContext);
   }
-  // MiMo Token Plan：额度接口只认网页会话 Cookie（没有 API Key 端点），凭据
-  // 来自官方账号登录保存在加密变量里的 Cookie 快照；会话 24 小时过期后由
-  // 主进程 pollState 的静默续期（recoverBrowserUsageAuth）换发再重试。
+  // Xiaomi MiMo：支持 API Key（免登录查开放平台 token_plan / balance）与存量
+  // 浏览器 Cookie 快照双模式；仅 Cookie 模式在 24 小时过期时走主进程静默续期。
   if (config.adapterMode === 'mimo') {
     const variables = options.getSecretVariables ? options.getSecretVariables() : secretVariables;
-    return queryMimoQuota(fetcher, meter, timeoutMs, variables);
+    return queryMimoQuota(fetcher, meter, timeoutMs, variables, { account, provider, credential });
   }
   const credentialRequired = config.adapterMode === 'script' ? config.credentialRequired === true : config.auth !== 'none';
   if (!credential && credentialRequired) throw reauthRequiredError('缺少凭据，请在「设置 → 账号与凭据」中编辑该账号填写 API Token');
@@ -475,10 +474,67 @@ const readMimoAuthCookies = (variables = {}) => {
   } catch { return []; }
 };
 
-async function queryMimoQuota(fetcher, meter, timeoutMs, variables = {}) {
+const buildMimoPlanWindow = (meter, plan, detail) => {
+  const remainingCredits = Math.max(0, plan.limit - (plan.used ?? 0));
+  const remainingPercent = plan.usedPercent !== null
+    ? Math.max(0, 100 - plan.usedPercent)
+    : percent(remainingCredits, plan.limit);
+  return meter(mimoPlanWindowKey(detail), remainingPercent, 100, '%', detail?.resetsAt ?? null, {
+    amount: Number((remainingCredits / MIMO_CREDITS_YI).toFixed(2)),
+    limitAmount: Number((plan.limit / MIMO_CREDITS_YI).toFixed(2)),
+    available: !(detail?.expired),
+  });
+};
+
+async function queryMimoQuota(fetcher, meter, timeoutMs, variables = {}, context = {}) {
+  const apiKey = normalizeMimoApiKey(variables?.apiKey || context.credential || '');
+  if (apiKey) {
+    const endpoint = context.account?.endpoint || variables?.endpoint || context.provider?.requestConfig?.endpoint || '';
+    let snapshot;
+    try {
+      snapshot = await fetchMimoApiSnapshot(fetcher, { apiKey, endpoint, timeoutMs });
+    } catch (error) {
+      if (error instanceof ProviderUsageError && (error.code === 'AUTH_EXPIRED' || error.code === 'AUTH_MISSING')) {
+        throw reauthRequiredError('MiMo API Key 无效或已失效，请在「设置 → 账号与凭据」中编辑该账号更换 API Key');
+      }
+      if (error instanceof ProviderUsageError && error.code === 'HTTP_ERROR' && error.status) {
+        throw new Error(`${error.message}（HTTP ${error.status}）`);
+      }
+      throw error;
+    }
+    const selectedKeys = Array.isArray(context.account?.windowKeys) ? context.account.windowKeys.filter(Boolean) : [];
+    if (snapshot.kind === 'balance') {
+      const rows = snapshot.balances.map((item) => meter(
+        balanceKeyForCurrency(item.currency),
+        100,
+        100,
+        item.currency,
+        null,
+        {
+          amount: item.balance,
+          limitAmount: item.balance,
+          available: snapshot.isAvailable !== false,
+          error: snapshot.isAvailable === false ? '余额不可用' : undefined,
+          ...(item.currency !== 'CNY' && item.currency !== 'USD' ? { label: `余额 (${item.currency})` } : {}),
+        },
+      ));
+      if (!rows.length) throw new Error('MiMo 响应中没有可用余额字段');
+      return selectedKeys.some(isBalanceKey) ? filterAccountWindows(rows, selectedKeys) : rows;
+    }
+    const plan = snapshot.plan;
+    const windows = plan && plan.limit !== null && plan.limit > 0
+      ? [buildMimoPlanWindow(meter, plan, snapshot.detail)]
+      : [];
+    if (!windows.length) {
+      throw new Error('MiMo 账号没有识别到 Token Plan 套餐 Credits（可能尚未订阅）');
+    }
+    const hasPlanKey = selectedKeys.some((key) => key === 'monthly' || key === 'yearly');
+    return hasPlanKey ? filterAccountWindows(windows, selectedKeys) : windows;
+  }
+
   const cookies = readMimoAuthCookies(variables);
   if (!cookies.length) {
-    throw reauthRequiredError('尚未连接小米账号：请编辑该账号并勾选「官方账号用量」完成登录');
+    throw reauthRequiredError('尚未连接小米账号或填写 API Key：请编辑该账号填写 API Key，或连接官方账号');
   }
   const cookieHeader = mimoCookieHeader(cookies);
   if (!cookieHeader) throw reauthRequiredError('MiMo 登录 Cookie 缺失，请重新连接官方账号');
@@ -494,15 +550,7 @@ async function queryMimoQuota(fetcher, meter, timeoutMs, variables = {}) {
   const windows = [];
   const plan = snapshot.plan;
   if (plan && plan.limit !== null && plan.limit > 0) {
-    const remainingCredits = Math.max(0, plan.limit - (plan.used ?? 0));
-    const remainingPercent = plan.usedPercent !== null
-      ? Math.max(0, 100 - plan.usedPercent)
-      : percent(remainingCredits, plan.limit);
-    windows.push(meter(mimoPlanWindowKey(snapshot.detail), remainingPercent, 100, '%', snapshot.detail?.resetsAt ?? null, {
-      amount: Number((remainingCredits / MIMO_CREDITS_YI).toFixed(2)),
-      limitAmount: Number((plan.limit / MIMO_CREDITS_YI).toFixed(2)),
-      available: !(snapshot.detail?.expired),
-    }));
+    windows.push(buildMimoPlanWindow(meter, plan, snapshot.detail));
   }
   if (!windows.length) {
     throw new Error('MiMo 账号没有识别到 Token Plan 套餐 Credits（可能尚未订阅）');

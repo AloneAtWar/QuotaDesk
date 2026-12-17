@@ -146,7 +146,38 @@ const BUILTIN_API_KEY_PROVIDERS = new Set(['zai', 'deepseek', 'minimax']);
 const isKimiApiKeyProvider = (provider) => provider?.id === 'kimi-subscription';
 const isKimiApiKeyAccount = (provider, account) => provider?.id === 'kimi-subscription' && account?.cliAuthSource !== 'snapshot';
 const KIMI_API_KEY_WINDOWS = ['five_hour', 'weekly'];
-const providerFormWindows = (provider) => (isKimiApiKeyProvider(provider) ? KIMI_API_KEY_WINDOWS : providerWindowKeys(provider));
+const MIMO_REGION_OPTIONS = [
+  { id: 'plan-cn', label: 'Token Plan · 中国 (token-plan-cn.xiaomimimo.com)', origin: 'https://token-plan-cn.xiaomimimo.com', mode: 'token_plan' },
+  { id: 'plan-sgp', label: 'Token Plan · 新加坡 (token-plan-sgp.xiaomimimo.com)', origin: 'https://token-plan-sgp.xiaomimimo.com', mode: 'token_plan' },
+  { id: 'plan-ams', label: 'Token Plan · 欧洲 (token-plan-ams.xiaomimimo.com)', origin: 'https://token-plan-ams.xiaomimimo.com', mode: 'token_plan' },
+  { id: 'api', label: '按量付费 (api.xiaomimimo.com)', origin: 'https://api.xiaomimimo.com', mode: 'balance' },
+];
+const MIMO_TOKEN_PLAN_WINDOWS = ['monthly', 'yearly'];
+const MIMO_BALANCE_WINDOWS = ['balance_cny', 'balance_usd'];
+const isMimoProvider = (provider) => provider?.id === 'mimo' || provider?.requestConfig?.adapterMode === 'mimo' || provider?.adapter === 'mimo';
+const isMimoCookieAccount = (provider, account) => isMimoProvider(provider) && (account?.mimoAuthSource === 'cookie' || Boolean(account?.usageConnection));
+const mimoEndpointOrigin = (rawEndpoint) => {
+  const raw = String(rawEndpoint || '').trim();
+  if (!raw) return 'https://token-plan-cn.xiaomimimo.com';
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.toLowerCase();
+    if (host === 'mimo.mi.com' || host === 'platform.xiaomimimo.com') return 'https://token-plan-cn.xiaomimimo.com';
+    return url.origin;
+  } catch { return raw; }
+};
+const isMimoPaygEndpoint = (rawEndpoint) => {
+  try { return new URL(String(rawEndpoint || '')).hostname.toLowerCase() === 'api.xiaomimimo.com'; }
+  catch { return false; }
+};
+const mimoFormWindows = (endpoint) => (isMimoPaygEndpoint(endpoint) ? MIMO_BALANCE_WINDOWS : MIMO_TOKEN_PLAN_WINDOWS);
+const providerFormWindows = (provider, endpoint = '') => (
+  isKimiApiKeyProvider(provider)
+    ? KIMI_API_KEY_WINDOWS
+    : isMimoProvider(provider)
+      ? mimoFormWindows(endpoint || defaultEndpoint(provider))
+      : providerWindowKeys(provider)
+);
 
 const cloneLocalAnalysis = (value) => ({
   enabled: value?.enabled === true,
@@ -179,7 +210,12 @@ const reloginChannel = (provider, account = null) => {
   if (provider?.id === 'gemini' || mode === 'gemini') return { kind: 'cli', action: '重新导入', title: 'Gemini 登录已失效，在本机重新登录后点击重新导入本机 CLI 登录' };
   if (provider?.id === 'antigravity' || mode === 'antigravity') return { kind: 'cli', action: '重新登录', title: 'Antigravity 登录已失效，点击重新导入本机登录或独立登录 Google 账号' };
   if (provider?.id === 'copilot' || mode === 'copilot') return { kind: 'copilot', action: '重新授权', title: 'GitHub 授权已失效，点击重新设备码登录' };
-  if (provider?.id === 'mimo' || mode === 'mimo') return { kind: 'mimo', action: '重新登录', title: 'Xiaomi MiMo 登录已失效，点击重新登录小米账号' };
+  if (provider?.id === 'mimo' || mode === 'mimo') {
+    if (account && !isMimoCookieAccount(provider, account)) {
+      return { kind: 'account-edit', action: '更换 Key', title: 'MiMo API Key 无效或已失效，点击编辑账号更换 API Key' };
+    }
+    return { kind: 'mimo', action: '重新登录', title: 'Xiaomi MiMo 登录已失效，点击重新登录小米账号（或在账号编辑中改用 API Key）' };
+  }
   return null;
 };
 
@@ -3196,10 +3232,13 @@ function AccountModalV2({ providers, onClose, onSave, onTestDraft, embedded = fa
   const [identity, setIdentity] = useState('');
   const [tags, setTags] = useState('');
   const [credential, setCredential] = useState('');
-  const [endpoint, setEndpoint] = useState(() => defaultEndpoint(fixedProvider || selectableProviders[0]));
+  const [endpoint, setEndpoint] = useState(() => {
+    const initial = fixedProvider || selectableProviders[0];
+    return isMimoProvider(initial) ? mimoEndpointOrigin(defaultEndpoint(initial)) : defaultEndpoint(initial);
+  });
   const [selected, setSelected] = useState(() => {
     const initial = fixedProvider || selectableProviders[0];
-    return initial ? providerFormWindows(initial) : [];
+    return initial ? providerFormWindows(initial, isMimoProvider(initial) ? mimoEndpointOrigin(defaultEndpoint(initial)) : '') : [];
   });
   const [variableValues, setVariableValues] = useState(() => defaultVariableValues(fixedProvider || selectableProviders[0]));
   const [timeoutSeconds, setTimeoutSeconds] = useState('15');
@@ -3207,12 +3246,14 @@ function AccountModalV2({ providers, onClose, onSave, onTestDraft, embedded = fa
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
   const [connectUsageAfterSave, setConnectUsageAfterSave] = useState(false);
+  const mimoRegionTouchedRef = useRef(false);
   const provider = providers.find((item) => item.id === providerId);
   // Kimi API Key 模式：凭据就是 API Key（必填），额度窗口只有 5 小时 / 7 天
   const kimiKeyMode = isKimiApiKeyProvider(provider);
-  const availableWindows = providerFormWindows(provider);
+  const mimoMode = isMimoProvider(provider);
+  const availableWindows = providerFormWindows(provider, mimoMode ? endpoint : '');
   const variableDefinitions = providerVariableDefinitions(provider);
-  const credentialRequired = kimiKeyMode || (provider?.requestConfig?.adapterMode === 'script' ? false : provider?.requestConfig?.auth !== 'none');
+  const credentialRequired = kimiKeyMode || mimoMode || (provider?.requestConfig?.adapterMode === 'script' ? false : provider?.requestConfig?.auth !== 'none');
   const missingRequiredVariables = variableDefinitions.some((item) => providerVariableRequired(provider, item) && !String(variableValues[item.key] ?? '').trim());
   // Z.ai / Codex 这类免额外操作的厂商：保存时自动连接官方用量，表单里不出开关
   const usageCopy = providerUsageCopy(provider);
@@ -3241,7 +3282,25 @@ function AccountModalV2({ providers, onClose, onSave, onTestDraft, embedded = fa
     try { await onSave({ providerId, name: name.trim() || provider?.name || '新账号', identity: identity.trim(), tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean), windowKeys: selected, credential: credential.trim(), endpoint: accountEndpoint, timeoutSeconds: clampAccountTimeout(timeoutSeconds), variables: publicVariables, secretVariables, connectUsageAfterSave: (autoConnect || (usageConnectVisible && connectUsageAfterSave)) }); }
     finally { setSaving(false); }
   };
-  const formFields = <>{!fixedProvider && <label className="field"><span>厂商</span><select value={providerId} onChange={(event) => { const next = selectableProviders.find((item) => item.id === event.target.value); setProviderId(event.target.value); setEndpoint(defaultEndpoint(next)); setSelected(providerWindowKeys(next)); setVariableValues(defaultVariableValues(next)); }}>{selectableProviders.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}<div className="form-grid"><label className="field"><span>账号名</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder={provider?.name || '账号名称'} /></label><label className="field"><span>标识</span><input value={identity} onChange={(event) => setIdentity(event.target.value)} placeholder="邮箱、用户名或币种" /></label></div><label className="field"><span>标签 <small>用逗号分隔，可留空</small></span><input value={tags} onChange={(event) => setTags(event.target.value)} placeholder="可留空，多个用逗号分隔" /></label>{!kimiKeyMode && !['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && <label className="field"><span>详细额度接口路径</span><input required value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder="https://api.example.com/v1/usage" /></label>}<div className="form-grid"><label className="field"><span>请求超时（秒）<small>5–120，默认 15；跨境或代理网络可调大</small></span><input type="number" min="5" max="120" value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(event.target.value)} /></label></div><div className="field"><span>额度窗口{provider?.id === 'deepseek' && <small>可单选币种锁定口径，或双选按币种分列记录</small>}</span><div className="window-choice">{availableWindows.map((key) => <button type="button" key={key} className={`window-choice-item ${selected.includes(key) ? 'selected' : ''}`} onClick={() => toggle(key)}><span>{selected.includes(key) ? <Check size={14} /> : <span className="empty-check" />}</span>{windowDisplayLabel(key)}</button>)}</div></div>{variableDefinitions.length > 0 && <div className="adapter-config account-variables"><span className="eyebrow">厂商变量</span><div className="form-grid">{variableDefinitions.map((item) => <label className="field" key={item.key}><span>{item.label || item.key}{item.required && <small> 必填</small>}</span><input type={item.secret ? 'password' : 'text'} required={item.required} value={variableValues[item.key] ?? ''} onChange={(event) => setVariableValues((old) => ({ ...old, [item.key]: event.target.value }))} placeholder={item.defaultValue || item.key} /></label>)}</div></div>}{!['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && <label className="field"><span>{kimiKeyMode ? 'API Key' : credentialRequired ? 'API Token' : '凭据（可选）'}</span><input type="password" required={credentialRequired} value={credential} onChange={(event) => setCredential(event.target.value)} placeholder={kimiKeyMode ? 'API Key 只会加密保存在本机' : credentialRequired ? '凭据只会加密保存在本机' : '此接口无需凭据'} /></label>}{kimiKeyMode && <div className="adapter-note"><AlertCircle size={15} /><span>使用 API Key 登录无法获取到月额度（仅 5 小时 / 7 天窗口）；如需月订阅额度，可在添加后于「设置 → 账号与凭据」中编辑该账号并扫码登录（需与 API Key 为同一账号）。</span></div>}{testResult && <div className={`draft-test-result ${testResult.ok ? 'ok' : 'fail'}`}><span>{testResult.ok ? '测试通过' : '测试失败'} · {testResult.message}</span></div>}</>;
+  const selectMimoRegion = (nextOrigin) => {
+    mimoRegionTouchedRef.current = true;
+    setEndpoint(nextOrigin);
+    setSelected(mimoFormWindows(nextOrigin));
+  };
+  const onMimoKeyChange = (value) => {
+    setCredential(value);
+    if (!mimoMode || mimoRegionTouchedRef.current) return;
+    const trimmed = value.trim();
+    if (/^sk-/i.test(trimmed) && !isMimoPaygEndpoint(endpoint)) {
+      setEndpoint('https://api.xiaomimimo.com');
+      setSelected(MIMO_BALANCE_WINDOWS);
+    } else if (/^t?tp-/i.test(trimmed) && isMimoPaygEndpoint(endpoint)) {
+      setEndpoint('https://token-plan-cn.xiaomimimo.com');
+      setSelected(MIMO_TOKEN_PLAN_WINDOWS);
+    }
+  };
+  const mimoPresetValue = MIMO_REGION_OPTIONS.some((item) => item.origin === mimoEndpointOrigin(endpoint)) ? mimoEndpointOrigin(endpoint) : 'custom';
+  const formFields = <>{!fixedProvider && <label className="field"><span>厂商</span><select value={providerId} onChange={(event) => { const next = selectableProviders.find((item) => item.id === event.target.value); const nextEp = isMimoProvider(next) ? mimoEndpointOrigin(defaultEndpoint(next)) : defaultEndpoint(next); mimoRegionTouchedRef.current = false; setProviderId(event.target.value); setEndpoint(nextEp); setSelected(providerFormWindows(next, nextEp)); setVariableValues(defaultVariableValues(next)); }}>{selectableProviders.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}<div className="form-grid"><label className="field"><span>账号名</span><input value={name} onChange={(event) => setName(event.target.value)} placeholder={provider?.name || '账号名称'} /></label><label className="field"><span>标识</span><input value={identity} onChange={(event) => setIdentity(event.target.value)} placeholder="邮箱、用户名或币种" /></label></div><label className="field"><span>标签 <small>用逗号分隔，可留空</small></span><input value={tags} onChange={(event) => setTags(event.target.value)} placeholder="可留空，多个用逗号分隔" /></label>{mimoMode && <label className="field"><span>区域 / 计费类型</span><select value={mimoPresetValue} onChange={(event) => { if (event.target.value !== 'custom') selectMimoRegion(event.target.value); }}>{MIMO_REGION_OPTIONS.map((item) => <option value={item.origin} key={item.id}>{item.label}</option>)}{mimoPresetValue === 'custom' && <option value="custom">自定义 ({endpoint})</option>}</select></label>}{!kimiKeyMode && !mimoMode && !['script', 'grok', 'grokbot'].includes(provider?.requestConfig?.adapterMode) && <label className="field"><span>详细额度接口路径</span><input required value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder="https://api.example.com/v1/usage" /></label>}<div className="form-grid"><label className="field"><span>请求超时（秒）<small>5–120，默认 15；跨境或代理网络可调大</small></span><input type="number" min="5" max="120" value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(event.target.value)} /></label></div><div className="field"><span>额度窗口{provider?.id === 'deepseek' && <small>可单选币种锁定口径，或双选按币种分列记录</small>}</span><div className="window-choice">{availableWindows.map((key) => <button type="button" key={key} className={`window-choice-item ${selected.includes(key) ? 'selected' : ''}`} onClick={() => toggle(key)}><span>{selected.includes(key) ? <Check size={14} /> : <span className="empty-check" />}</span>{windowDisplayLabel(key)}</button>)}</div></div>{variableDefinitions.length > 0 && <div className="adapter-config account-variables"><span className="eyebrow">厂商变量</span><div className="form-grid">{variableDefinitions.map((item) => <label className="field" key={item.key}><span>{item.label || item.key}{item.required && <small> 必填</small>}</span><input type={item.secret ? 'password' : 'text'} required={item.required} value={variableValues[item.key] ?? ''} onChange={(event) => setVariableValues((old) => ({ ...old, [item.key]: event.target.value }))} placeholder={item.defaultValue || item.key} /></label>)}</div></div>}{!['script', 'grok', 'grokbot'].includes(provider?.requestConfig?.adapterMode) && <label className="field"><span>{kimiKeyMode || mimoMode ? 'API Key' : credentialRequired ? 'API Token' : '凭据（可选）'}</span><input type="password" required={credentialRequired} value={credential} onChange={(event) => (mimoMode ? onMimoKeyChange(event.target.value) : setCredential(event.target.value))} placeholder={mimoMode ? 'Token Plan 填 tp-/ttp-，按量付费填 sk-，仅加密保存在本机' : kimiKeyMode ? 'API Key 只会加密保存在本机' : credentialRequired ? '凭据只会加密保存在本机' : '此接口无需凭据'} /></label>}{mimoMode && <div className="adapter-note"><AlertCircle size={15} /><span>免登录直查开放平台接口：Token Plan 的 <code>tp-</code> Key 绑定购买区域（中国 / 新加坡 / 欧洲）不可跨区；按量付费的 <code>sk-</code> Key 请选择「按量付费」。</span></div>}{kimiKeyMode && <div className="adapter-note"><AlertCircle size={15} /><span>使用 API Key 登录无法获取到月额度（仅 5 小时 / 7 天窗口）；如需月订阅额度，可在添加后于「设置 → 账号与凭据」中编辑该账号并扫码登录（需与 API Key 为同一账号）。</span></div>}{testResult && <div className={`draft-test-result ${testResult.ok ? 'ok' : 'fail'}`}><span>{testResult.ok ? '测试通过' : '测试失败'} · {testResult.message}</span></div>}</>;
   const canRun = !((credentialRequired && !credential.trim()) || missingRequiredVariables || !selected.length || !accountEndpoint);
   const canSave = !(saving || (credentialRequired && !credential.trim()) || missingRequiredVariables || !selected.length || !accountEndpoint);
   const usageConnectOption = usageConnectVisible && usageCopy
@@ -3251,7 +3310,7 @@ function AccountModalV2({ providers, onClose, onSave, onTestDraft, embedded = fa
   // 嵌入模式（磁贴列表点进来的厂商表单）：表单区域滚动，标题与操作条固定，窗口尺寸与磁贴页一致；
   // 厂商已选定——标题直接显示厂商名，表单内不能再换厂商
   if (embedded) return <>
-    <div className="modal-head"><div><h2>添加 {provider?.name || '账号'}<TitleHelp>{kimiKeyMode ? 'Kimi API Key 登录：Key 由 Windows 加密保存在本机，额度来自 Kimi 用量接口（5 小时 / 7 天，无月订阅额度）；之后可在设置中编辑该账号扫码登录补全订阅额度（需同一账号）。' : `${provider?.legalName || provider?.name || 'API / 中转接口'}：手动填写额度地址与凭据，凭据只加密保存在本机。如需换厂商，返回磁贴列表重选。`}</TitleHelp></h2></div></div>
+    <div className="modal-head"><div><h2>添加 {provider?.name || '账号'}<TitleHelp>{mimoMode ? 'Xiaomi MiMo 免登录接入：Token Plan 填 tp-/ttp- Key 并选对应区域节点，按量付费填 sk- Key 并选「按量付费」；凭据仅加密保存在本机。' : kimiKeyMode ? 'Kimi API Key 登录：Key 由 Windows 加密保存在本机，额度来自 Kimi 用量接口（5 小时 / 7 天，无月订阅额度）；之后可在设置中编辑该账号扫码登录补全订阅额度（需同一账号）。' : `${provider?.legalName || provider?.name || 'API / 中转接口'}：手动填写额度地址与凭据，凭据只加密保存在本机。如需换厂商，返回磁贴列表重选。`}</TitleHelp></h2></div></div>
     <form id="custom-account-form" className="custom-account-scroll" onSubmit={submit}>{formFields}{usageConnectOption}</form>
     {actions(onBack || onClose)}
   </>;
@@ -3353,10 +3412,14 @@ function ProviderUsageConnectionCard({ account, provider, onState }) {
 }
 
 function AccountEditModalV2({ account, provider, onClose, onSave, onTestDraft, onProviderUsageState, onScanLogin = null, onReloginCli = null }) {
+  const mimoMode = isMimoProvider(provider);
+  const mimoCookieAccount = isMimoCookieAccount(provider, account);
   const [name, setName] = useState(account.name || '');
   const [identity, setIdentity] = useState(account.identity || '');
   const [tags, setTags] = useState((account.tags || []).join(', '));
-  const [endpoint, setEndpoint] = useState(account.endpoint || defaultEndpoint(provider));
+  const [endpoint, setEndpoint] = useState(() => (mimoMode
+    ? mimoEndpointOrigin(account.endpoint || defaultEndpoint(provider))
+    : (account.endpoint || defaultEndpoint(provider))));
   const [timeoutSeconds, setTimeoutSeconds] = useState(account.timeoutSeconds ? String(account.timeoutSeconds) : '');
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -3367,7 +3430,11 @@ function AccountEditModalV2({ account, provider, onClose, onSave, onTestDraft, o
   const [keyConfirmed, setKeyConfirmed] = useState(false);
   const variableDefinitions = providerVariableDefinitions(provider);
   const [variableValues, setVariableValues] = useState(() => Object.fromEntries(variableDefinitions.map((item) => [item.key, item.secret ? '' : (account.variables?.[item.key] ?? item.defaultValue ?? '')])));
-  const availableWindows = isKimiApiKeyAccount(provider, account) ? KIMI_API_KEY_WINDOWS : providerWindowKeys(provider);
+  const availableWindows = isKimiApiKeyAccount(provider, account)
+    ? KIMI_API_KEY_WINDOWS
+    : mimoMode
+      ? mimoFormWindows(endpoint)
+      : providerWindowKeys(provider);
   const [selected, setSelected] = useState(() => {
     const initial = account.windowKeys?.length ? account.windowKeys : (account.windows || []).map((item) => item.key);
     if (initial.includes('balance') && !initial.some((key) => String(key).startsWith('balance_')) && availableWindows.some((key) => String(key).startsWith('balance_'))) {
@@ -3392,10 +3459,11 @@ function AccountEditModalV2({ account, provider, onClose, onSave, onTestDraft, o
   // 与 isCliProvider 同一套适配模式解析：requestConfig.adapterMode 优先，回落 provider.adapter
   const adapterMode = provider?.requestConfig?.adapterMode || provider?.adapter;
   // 可更换的凭据字段：script 模式的密钥走上面的 apiKey 变量；CLI 快照类（含 Antigravity，
-  // 它从 Windows 凭据管理器取登录态）与 mimo 的 Cookie 快照都不读 account.credential，
-  // 不出字段；Kimi API Key 账号（无扫码快照）的 Key 就存在 credential 里，可以改
+  // 它从 Windows 凭据管理器取登录态）不读 account.credential，不出字段；
+  // Kimi API Key 账号与 Xiaomi MiMo 均可在此更换 API Key
   const credentialEditable = kimiKeyAccount
-    || (!cliProvider && !['script', 'grok', 'grokbot', 'mimo', 'antigravity'].includes(adapterMode));
+    || mimoMode
+    || (!cliProvider && !['script', 'grok', 'grokbot', 'antigravity'].includes(adapterMode));
   // Antigravity 无快照的历史/镜像账号：登录态来自本机 Antigravity 桌面版，单独给一条说明
   const antigravityManaged = adapterMode === 'antigravity' && account.cliAuthSource !== 'snapshot';
   const claudeExpiry = claudeExpiryNotice(account, provider);
@@ -3410,8 +3478,15 @@ function AccountEditModalV2({ account, provider, onClose, onSave, onTestDraft, o
       setTestResult(await onTestDraft({ accountId: account.id, account: { ...account, endpoint: accountEndpoint, variables: publicVariables, windowKeys: selected, timeoutSeconds: clampAccountTimeout(timeoutSeconds) }, providerId: provider?.id, credential: credential.trim(), secretVariables }));
     } finally { setTesting(false); }
   };
+  const mimoEditPresetValue = mimoMode && MIMO_REGION_OPTIONS.some((item) => item.origin === mimoEndpointOrigin(endpoint))
+    ? mimoEndpointOrigin(endpoint)
+    : 'custom';
+  const selectEditMimoRegion = (nextOrigin) => {
+    setEndpoint(nextOrigin);
+    setSelected(mimoFormWindows(nextOrigin));
+  };
   const submit = async (event) => { event.preventDefault(); if (!name.trim() || (!cliProvider && !accountEndpoint) || !selected.length) return; if (keyChanged && !keyConfirmed) return; const { publicVariables, secretVariables } = splitVariableValues(provider, variableValues); setSaving(true); setSaveError(null); const normalizedWidgetOrder = widgetWindowOrder && !isDefaultWidgetOrder(orderItems, widgetWindowOrder) ? widgetWindowOrder : undefined; try { await onSave({ account, name: name.trim(), identity: identity.trim(), tags: tags.split(',').map((tag) => tag.trim()).filter(Boolean), endpoint: accountEndpoint, windowKeys: selected, widgetWindowOrder: normalizedWidgetOrder, timeoutSeconds: clampAccountTimeout(timeoutSeconds), variables: publicVariables, secretVariables, credential: credential.trim() }); } catch (error) { setSaveError(error?.message || '保存失败，请稍后重试'); } finally { setSaving(false); } };
-  return <div className="modal-backdrop" onClick={onClose}><form className="modal" onSubmit={submit} onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><h2>编辑 {account.name}</h2></div></div><div className="form-grid"><label className="field"><span>账号名</span><input required value={name} onChange={(event) => setName(event.target.value)} /></label><label className="field"><span>标识</span><input value={identity} onChange={(event) => setIdentity(event.target.value)} /></label></div><label className="field"><span>标签 <small>用逗号分隔，可留空</small></span><input value={tags} onChange={(event) => setTags(event.target.value)} /></label>{!['script', 'grok', 'grokbot', 'mimo'].includes(provider?.requestConfig?.adapterMode) && !cliProvider && <label className="field"><span>详细额度接口路径</span><input required value={endpoint} onChange={(event) => setEndpoint(event.target.value)} /></label>}<div className="form-grid"><label className="field"><span>请求超时（秒）<small>5–120，默认 15；跨境或代理网络可调大</small></span><input type="number" min="5" max="120" value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(event.target.value)} placeholder="15" /></label></div><div className="field"><span>额度窗口{provider?.id === 'deepseek' && <small>可单选币种锁定口径，或双选按币种分列记录</small>}</span><div className="window-choice">{availableWindows.map((key) => <button type="button" key={key} className={`window-choice-item ${selected.includes(key) ? 'selected' : ''}`} onClick={() => toggle(key)}><span>{selected.includes(key) ? <Check size={14} /> : <span className="empty-check" />}</span>{windowDisplayLabel(key)}</button>)}</div></div><div className="field"><span>浮窗额度顺序 <small>按当前实际额度窗口排序</small></span><WidgetWindowOrderEditor items={orderItems} customOrder={widgetWindowOrder} onChange={setWidgetWindowOrder} /></div>{account.cliAuthSource === 'snapshot' && <div className="adapter-note"><ShieldCheck size={15} /><span>{cliProvider && (provider?.requestConfig?.adapterMode === 'kimi' || provider?.adapter === 'kimi') ? '该账号使用扫码导入的 Kimi 订阅登录快照：令牌由本应用自动续期；若登录在官方侧失效，请重新扫码「导入订阅登录」。' : cliProvider && (provider?.requestConfig?.adapterMode === 'copilot' || provider?.adapter === 'copilot') ? '该账号使用设备码授权的 GitHub 登录快照：令牌长期有效、无需续期；若授权被吊销或已改密，请重新「导入订阅登录」完成设备码授权。' : cliProvider && (provider?.requestConfig?.adapterMode === 'claude' || provider?.adapter === 'claude') ? (account.cliAuthIsolated ? '该账号使用独立登录的 Claude 快照：拥有独立刷新链，不触碰也不跟随本机 ~/.claude 登录；刷新凭据约有 30 天上限（续期不顺延），到期前点击下方重新登录即可。' : '该账号使用导入的 Claude 登录快照：令牌由本应用自动续期；本机 Claude Code 登录同一账号时会自动跟随其凭据。也可点击下方「重新登录 / 导入」切换为独立登录，避免与本机 CLI 共享刷新链。') : cliProvider && (provider?.requestConfig?.adapterMode === 'codex' || provider?.adapter === 'codex') && account.cliAuthIsolated ? '该账号使用独立登录的 ChatGPT 快照：令牌由本应用自动续期，不触碰也不依赖本机 ~/.codex/auth.json；若登录失效，点击下方「重新登录 / 导入」即可。' : cliProvider && (provider?.requestConfig?.adapterMode === 'grok' || provider?.adapter === 'grok') && account.cliAuthIsolated ? '该账号使用独立设备码登录的 xAI 快照：拥有独立刷新链，不触碰也不依赖本机 ~/.grok/auth.json，避免与本机 CLI 互踢；若登录失效，点击下方「重新登录 / 导入」即可。' : cliProvider && (provider?.requestConfig?.adapterMode === 'grokbot' || provider?.adapter === 'grokbot') && account.cliAuthIsolated ? '该账号使用独立浏览器登录的 Grok Bot 快照：令牌由本应用自动续期，不依赖也不触碰本机 Grok Bot 桌面客户端；若登录失效，点击下方「重新登录 / 导入」即可。' : '该账号使用独立的登录快照：令牌由本应用自动续期，不依赖本机 CLI 当前激活的 profile；若登录在官方侧失效，请重新登录后再次「导入订阅登录」。'}</span></div>}{claudeExpiry && <div className="adapter-note update-error"><Clock3 size={15} /><span>{onReloginCli && account.cliAuthSource === 'snapshot' ? claudeExpiry.note : claudeExpiry.titleReadOnly}</span></div>}{account.cliAuthSource === 'snapshot' && ['claude', 'codex', 'gemini', 'antigravity', 'grok', 'grokbot'].includes(provider?.requestConfig?.adapterMode || provider?.adapter) && onReloginCli && <div className="kimi-upgrade-card"><div className="adapter-note"><RefreshCw size={15} /><span>{adapterMode === 'antigravity' ? '手动替换底层凭据：可重新导入本机桌面版登录，或通过 agy CLI 独立登录 Google 账号覆盖快照（不影响桌面版当前账号）。' : adapterMode === 'codex' ? '手动替换底层凭据：可重新导入本机 ~/.codex 登录，或直接独立登录 ChatGPT 账号覆盖快照（不影响本机 Codex 当前账号）。' : adapterMode === 'claude' ? '手动替换底层凭据：可重新导入本机 ~/.claude 登录，或通过 claude CLI 在隔离目录独立登录覆盖快照（不覆盖本机当前账号）。' : adapterMode === 'grok' ? '手动替换底层凭据：可重新导入本机 ~/.grok 登录，或直接通过 xAI 设备码独立登录覆盖快照（不触碰本机 grok CLI）。' : adapterMode === 'grokbot' ? '手动替换底层凭据：可重新导入本机 Grok Bot 客户端登录，或直接通过独立浏览器登录覆盖快照（不影响本机客户端）。' : '手动替换底层凭据：在本机 CLI 重新登录该账号后，点击右侧按钮把最新登录回写进快照（身份指纹随之一并更新）。'}</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onReloginCli}><RefreshCw size={13} /> {supportsIndependentLogin ? '重新登录 / 导入' : '重新导入本机登录'}</button></div>}{kimiKeyAccount && onScanLogin && <div className="kimi-upgrade-card"><div className="adapter-note"><QrCode size={15} /><span>该账号当前使用 API Key 查询额度，无法获取月订阅额度。可扫码登录切换为订阅模式（5 小时 / 7 天 / 月）；<b>请确保扫码账号与 API Key 属于同一用户，否则额度数据可能错乱</b>。扫码后 API Key 会保留（便于 cc-switch 导入时去重）。</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onScanLogin}><QrCode size={13} /> 扫码登录</button></div>}{variableDefinitions.length > 0 && <div className="adapter-config account-variables"><span className="eyebrow">厂商变量</span><div className="form-grid">{variableDefinitions.map((item) => <label className="field" key={item.key}><span>{item.label || item.key}{item.secret && <small> 留空保留原值</small>}</span><input type={item.secret ? 'password' : 'text'} required={item.required && !item.secret} value={variableValues[item.key] ?? ''} onChange={(event) => { const value = event.target.value; setVariableValues((old) => ({ ...old, [item.key]: value })); if (item.secret) setKeyConfirmed(false); }} placeholder={item.secret ? '未修改' : (item.defaultValue || item.key)} /></label>)}</div></div>}{credentialEditable && <label className="field"><span>{kimiKeyAccount ? 'API Key' : '凭据 / API Token'} <small>留空保留原值</small></span><div className="input-with-icon"><KeyRound size={15} /><input type="password" value={credential} onChange={(event) => { setCredential(event.target.value); setKeyConfirmed(false); }} placeholder="需要更换时再输入" /></div></label>}{antigravityManaged && <div className="adapter-note"><ShieldCheck size={15} /><span>该账号的登录态来自本机 Antigravity 桌面版（Windows 凭据管理器），没有可填写的 API Key；如登录已失效，请在 Antigravity 中重新登录。</span></div>}<ProviderUsageConnectionCard account={account} provider={provider} onState={onProviderUsageState} />{testResult && <div className={`draft-test-result ${testResult.ok ? 'ok' : 'fail'}`}><span>{testResult.ok ? '测试通过' : '测试失败'} · {testResult.message}</span></div>}{saveError && <div className="draft-test-result fail"><span>保存失败 · {saveError}</span></div>}{keyChanged && <div className="key-change-confirm"><div className="adapter-note key-change-note"><AlertCircle size={15} /><span>你修改了 API Key / 凭据：若新 Key 与原账号不属于同一个账号，该账号的额度与历史数据可能错乱。若确实换了账号，建议停用当前账号并另建新账号，而不是直接覆盖保存。</span></div><label className="key-change-check"><input type="checkbox" checked={keyConfirmed} onChange={(event) => setKeyConfirmed(event.target.checked)} />我已确认新 API Key 无误（属于同一账号），继续保存</label></div>}<div className="modal-actions"><button type="button" className="outline-button" onClick={onClose}>取消</button><button type="button" className="outline-button" disabled={testing || !name.trim() || (!cliProvider && !accountEndpoint) || !selected.length} onClick={runTest}>{testing ? '测试中…' : '测试'}</button><button className="primary-button" disabled={saving || !selected.length || (keyChanged && !keyConfirmed)}>{saving ? '正在保存' : '保存'}</button></div></form></div>;
+  return <div className="modal-backdrop" onClick={onClose}><form className="modal" onSubmit={submit} onClick={(event) => event.stopPropagation()}><div className="modal-head"><div><h2>编辑 {account.name}</h2></div></div><div className="form-grid"><label className="field"><span>账号名</span><input required value={name} onChange={(event) => setName(event.target.value)} /></label><label className="field"><span>标识</span><input value={identity} onChange={(event) => setIdentity(event.target.value)} /></label></div><label className="field"><span>标签 <small>用逗号分隔，可留空</small></span><input value={tags} onChange={(event) => setTags(event.target.value)} /></label>{mimoMode && <label className="field"><span>区域 / 计费类型</span><select value={mimoEditPresetValue} onChange={(event) => { if (event.target.value !== 'custom') selectEditMimoRegion(event.target.value); }}>{MIMO_REGION_OPTIONS.map((item) => <option value={item.origin} key={item.id}>{item.label}</option>)}{mimoEditPresetValue === 'custom' && <option value="custom">自定义 ({endpoint})</option>}</select></label>}{!mimoMode && !['script', 'grok', 'grokbot'].includes(provider?.requestConfig?.adapterMode) && !cliProvider && <label className="field"><span>详细额度接口路径</span><input required value={endpoint} onChange={(event) => setEndpoint(event.target.value)} /></label>}<div className="form-grid"><label className="field"><span>请求超时（秒）<small>5–120，默认 15；跨境或代理网络可调大</small></span><input type="number" min="5" max="120" value={timeoutSeconds} onChange={(event) => setTimeoutSeconds(event.target.value)} placeholder="15" /></label></div><div className="field"><span>额度窗口{provider?.id === 'deepseek' && <small>可单选币种锁定口径，或双选按币种分列记录</small>}</span><div className="window-choice">{availableWindows.map((key) => <button type="button" key={key} className={`window-choice-item ${selected.includes(key) ? 'selected' : ''}`} onClick={() => toggle(key)}><span>{selected.includes(key) ? <Check size={14} /> : <span className="empty-check" />}</span>{windowDisplayLabel(key)}</button>)}</div></div><div className="field"><span>浮窗额度顺序 <small>按当前实际额度窗口排序</small></span><WidgetWindowOrderEditor items={orderItems} customOrder={widgetWindowOrder} onChange={setWidgetWindowOrder} /></div>{account.cliAuthSource === 'snapshot' && <div className="adapter-note"><ShieldCheck size={15} /><span>{cliProvider && (provider?.requestConfig?.adapterMode === 'kimi' || provider?.adapter === 'kimi') ? '该账号使用扫码导入的 Kimi 订阅登录快照：令牌由本应用自动续期；若登录在官方侧失效，请重新扫码「导入订阅登录」。' : cliProvider && (provider?.requestConfig?.adapterMode === 'copilot' || provider?.adapter === 'copilot') ? '该账号使用设备码授权的 GitHub 登录快照：令牌长期有效、无需续期；若授权被吊销或已改密，请重新「导入订阅登录」完成设备码授权。' : cliProvider && (provider?.requestConfig?.adapterMode === 'claude' || provider?.adapter === 'claude') ? (account.cliAuthIsolated ? '该账号使用独立登录的 Claude 快照：拥有独立刷新链，不触碰也不跟随本机 ~/.claude 登录；刷新凭据约有 30 天上限（续期不顺延），到期前点击下方重新登录即可。' : '该账号使用导入的 Claude 登录快照：令牌由本应用自动续期；本机 Claude Code 登录同一账号时会自动跟随其凭据。也可点击下方「重新登录 / 导入」切换为独立登录，避免与本机 CLI 共享刷新链。') : cliProvider && (provider?.requestConfig?.adapterMode === 'codex' || provider?.adapter === 'codex') && account.cliAuthIsolated ? '该账号使用独立登录的 ChatGPT 快照：令牌由本应用自动续期，不触碰也不依赖本机 ~/.codex/auth.json；若登录失效，点击下方「重新登录 / 导入」即可。' : cliProvider && (provider?.requestConfig?.adapterMode === 'grok' || provider?.adapter === 'grok') && account.cliAuthIsolated ? '该账号使用独立设备码登录的 xAI 快照：拥有独立刷新链，不触碰也不依赖本机 ~/.grok/auth.json，避免与本机 CLI 互踢；若登录失效，点击下方「重新登录 / 导入」即可。' : cliProvider && (provider?.requestConfig?.adapterMode === 'grokbot' || provider?.adapter === 'grokbot') && account.cliAuthIsolated ? '该账号使用独立浏览器登录的 Grok Bot 快照：令牌由本应用自动续期，不依赖也不触碰本机 Grok Bot 桌面客户端；若登录失效，点击下方「重新登录 / 导入」即可。' : '该账号使用独立的登录快照：令牌由本应用自动续期，不依赖本机 CLI 当前激活的 profile；若登录在官方侧失效，请重新登录后再次「导入订阅登录」。'}</span></div>}{claudeExpiry && <div className="adapter-note update-error"><Clock3 size={15} /><span>{onReloginCli && account.cliAuthSource === 'snapshot' ? claudeExpiry.note : claudeExpiry.titleReadOnly}</span></div>}{account.cliAuthSource === 'snapshot' && ['claude', 'codex', 'gemini', 'antigravity', 'grok', 'grokbot'].includes(provider?.requestConfig?.adapterMode || provider?.adapter) && onReloginCli && <div className="kimi-upgrade-card"><div className="adapter-note"><RefreshCw size={15} /><span>{adapterMode === 'antigravity' ? '手动替换底层凭据：可重新导入本机桌面版登录，或通过 agy CLI 独立登录 Google 账号覆盖快照（不影响桌面版当前账号）。' : adapterMode === 'codex' ? '手动替换底层凭据：可重新导入本机 ~/.codex 登录，或直接独立登录 ChatGPT 账号覆盖快照（不影响本机 Codex 当前账号）。' : adapterMode === 'claude' ? '手动替换底层凭据：可重新导入本机 ~/.claude 登录，或通过 claude CLI 在隔离目录独立登录覆盖快照（不覆盖本机当前账号）。' : adapterMode === 'grok' ? '手动替换底层凭据：可重新导入本机 ~/.grok 登录，或直接通过 xAI 设备码独立登录覆盖快照（不触碰本机 grok CLI）。' : adapterMode === 'grokbot' ? '手动替换底层凭据：可重新导入本机 Grok Bot 客户端登录，或直接通过独立浏览器登录覆盖快照（不影响本机客户端）。' : '手动替换底层凭据：在本机 CLI 重新登录该账号后，点击右侧按钮把最新登录回写进快照（身份指纹随之一并更新）。'}</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onReloginCli}><RefreshCw size={13} /> {supportsIndependentLogin ? '重新登录 / 导入' : '重新导入本机登录'}</button></div>}{kimiKeyAccount && onScanLogin && <div className="kimi-upgrade-card"><div className="adapter-note"><QrCode size={15} /><span>该账号当前使用 API Key 查询额度，无法获取月订阅额度。可扫码登录切换为订阅模式（5 小时 / 7 天 / 月）；<b>请确保扫码账号与 API Key 属于同一用户，否则额度数据可能错乱</b>。扫码后 API Key 会保留（便于 cc-switch 导入时去重）。</span></div><button type="button" className="outline-button kimi-upgrade-button" onClick={onScanLogin}><QrCode size={13} /> 扫码登录</button></div>}{variableDefinitions.length > 0 && <div className="adapter-config account-variables"><span className="eyebrow">厂商变量</span><div className="form-grid">{variableDefinitions.map((item) => <label className="field" key={item.key}><span>{item.label || item.key}{item.secret && <small> 留空保留原值</small>}</span><input type={item.secret ? 'password' : 'text'} required={item.required && !item.secret} value={variableValues[item.key] ?? ''} onChange={(event) => { const value = event.target.value; setVariableValues((old) => ({ ...old, [item.key]: value })); if (item.secret) setKeyConfirmed(false); }} placeholder={item.secret ? '未修改' : (item.defaultValue || item.key)} /></label>)}</div></div>}{credentialEditable && <label className="field"><span>{kimiKeyAccount || mimoMode ? 'API Key' : '凭据 / API Token'} <small>{mimoCookieAccount ? '当前为浏览器 Cookie 模式，填入即可切为免登录' : '留空保留原值'}</small></span><div className="input-with-icon"><KeyRound size={15} /><input type="password" value={credential} onChange={(event) => { setCredential(event.target.value); setKeyConfirmed(false); }} placeholder={mimoCookieAccount ? '输入 tp-/ttp- 或 sk- Key 切换为免登录模式' : '需要更换时再输入'} /></div></label>}{antigravityManaged && <div className="adapter-note"><ShieldCheck size={15} /><span>该账号的登录态来自本机 Antigravity 桌面版（Windows 凭据管理器），没有可填写的 API Key；如登录已失效，请在 Antigravity 中重新登录。</span></div>}<ProviderUsageConnectionCard account={account} provider={provider} onState={onProviderUsageState} />{testResult && <div className={`draft-test-result ${testResult.ok ? 'ok' : 'fail'}`}><span>{testResult.ok ? '测试通过' : '测试失败'} · {testResult.message}</span></div>}{saveError && <div className="draft-test-result fail"><span>保存失败 · {saveError}</span></div>}{keyChanged && <div className="key-change-confirm"><div className="adapter-note key-change-note"><AlertCircle size={15} /><span>你修改了 API Key / 凭据：若新 Key 与原账号不属于同一个账号，该账号的额度与历史数据可能错乱。若确实换了账号，建议停用当前账号并另建新账号，而不是直接覆盖保存。</span></div><label className="key-change-check"><input type="checkbox" checked={keyConfirmed} onChange={(event) => setKeyConfirmed(event.target.checked)} />我已确认新 API Key 无误（属于同一账号），继续保存</label></div>}<div className="modal-actions"><button type="button" className="outline-button" onClick={onClose}>取消</button><button type="button" className="outline-button" disabled={testing || !name.trim() || (!cliProvider && !accountEndpoint) || !selected.length} onClick={runTest}>{testing ? '测试中…' : '测试'}</button><button className="primary-button" disabled={saving || !selected.length || (keyChanged && !keyConfirmed)}>{saving ? '正在保存' : '保存'}</button></div></form></div>;
 }
 
 function ProviderModalV2({ provider, onClose, onSave }) {
@@ -4185,6 +4260,84 @@ function CopilotDevicePanel({ mode = 'import', reloginAccount = null, onExit, on
         </>}
     </div>
   </>;
+}
+
+// MiMo 磁贴点开后的接入方式选择：优先免登录 API Key / 一键导入本机 MiMo Code，保留浏览器登录兼容。
+function MimoEntryChooser({ localInfo, canLocal, canBrowser, onLocal, onApiKey, onBrowser, onBack }) {
+  const localUsable = Boolean(localInfo?.ok && !localInfo?.duplicateOfExisting);
+  const localSubtitle = !localInfo
+    ? '正在检测本机 ~/.local/share/mimocode/auth.json…'
+    : !localInfo.ok
+      ? '未检测到本机 MiMo Code 配置（~/.local/share/mimocode/auth.json）'
+      : localInfo.duplicateOfExisting
+        ? `本机 Key（${localInfo.keyTail}）已收录在「${localInfo.existingName}」中`
+        : `已检测到：${localInfo.uid ? `UID ${localInfo.uid} · ` : ''}${localInfo.regionLabel}（${localInfo.keyTail}）`;
+  return <>
+    <div className="modal-head"><div><h2>添加 Xiaomi MiMo<TitleHelp>开放平台已支持直接使用 API Key 查询 Token Plan Credits 或按量付费余额，无需登录小米账号。</TitleHelp></h2></div></div>
+    <div className="cli-import-stage kimi-entry-stage">
+      <button type="button" className="kimi-entry-option" onClick={onApiKey}>
+        <span className="kimi-entry-icon"><KeyRound size={18} /></span>
+        <span className="kimi-entry-copy"><b>API Key 添加（免登录，推荐）</b><small>填写 tp-/ttp-（Token Plan）或 sk-（按量付费）Key</small></span>
+      </button>
+      {canLocal && <button type="button" className="kimi-entry-option" disabled={!localUsable} onClick={onLocal}>
+        <span className="kimi-entry-icon"><Monitor size={18} /></span>
+        <span className="kimi-entry-copy"><b>导入本机 MiMo Code 配置</b><small>{localSubtitle}</small></span>
+      </button>}
+      {canBrowser && <button type="button" className="kimi-entry-option" onClick={onBrowser}>
+        <span className="kimi-entry-icon"><Globe size={18} /></span>
+        <span className="kimi-entry-copy"><b>浏览器登录小米账号（旧版）</b><small>无 API Key 时可用；需保存网页会话 Cookie 并每 24h 续期</small></span>
+      </button>}
+    </div>
+    <div className="modal-actions"><button type="button" className="outline-button" onClick={onBack}>返回</button></div>
+  </>;
+}
+
+function MimoLocalImportPanel({ info, onBack, onImported, onFinish }) {
+  const bridge = window.quotaDesk;
+  const [draft, setDraft] = useState({ name: 'Xiaomi MiMo', tags: '' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const submit = async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      const result = await bridge?.importLocalMimoAuth?.({
+        name: String(draft.name || '').trim(),
+        tags: String(draft.tags || '').split(',').map((tag) => tag.trim()).filter(Boolean),
+      });
+      if (result?.duplicate) {
+        setError(`该本机 API Key 已收录在账号「${result.name}」中`);
+        return;
+      }
+      onImported?.('mimo', result);
+      onFinish?.();
+    } catch (importError) {
+      setError(importError?.message || '导入失败，请重试');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <form onSubmit={submit}>
+    <div className="modal-head"><div><h2>导入本机 MiMo Code<TitleHelp>从本机 ~/.local/share/mimocode/auth.json 复制 API Key 与所属区域节点到 Quota Desk 加密存储，之后不依赖本机文件切换。</TitleHelp></h2></div></div>
+    <div className="cli-import-stage">
+      <div className="kimi-qr-ok">
+        <span className="kimi-qr-done-icon"><Check size={18} /></span>
+        <div><b>已检测到本机 MiMo Code 配置</b><small>{`${info?.regionLabel || ''}${info?.keyTail ? ` · ${info.keyTail}` : ''}${info?.uid ? ` · UID ${info.uid}` : ''}`}</small></div>
+      </div>
+      {error && <div className="adapter-note update-error"><AlertCircle size={15} /><span>{error}</span></div>}
+      {busy && <div className="adapter-note"><RefreshCw size={15} className="spinning" /><span>正在导入并查询额度，请稍候…</span></div>}
+      <div className="form-grid">
+        <label className="field"><span>账号名 <small>留空则用渠道名</small></span><input value={draft.name} onChange={(event) => setDraft((old) => ({ ...old, name: event.target.value }))} placeholder="Xiaomi MiMo" disabled={busy} /></label>
+        <label className="field"><span>标签 <small>逗号分隔，可留空</small></span><input value={draft.tags} onChange={(event) => setDraft((old) => ({ ...old, tags: event.target.value }))} placeholder="可留空，多个用逗号分隔" disabled={busy} /></label>
+      </div>
+    </div>
+    <div className="modal-actions">
+      <button type="button" className="outline-button" disabled={busy} onClick={onBack}>返回</button>
+      <button type="submit" className="primary-button" disabled={busy || !info?.ok}>{busy ? '正在导入…' : '完成导入'}</button>
+    </div>
+  </form>;
 }
 
 // Kimi 磁贴点开后的登录方式选择：扫码登录（含月订阅额度）/ API Key 登录（无月额度）。
@@ -5574,7 +5727,8 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
   const [claudeEntry, setClaudeEntry] = useState(() => (reloginAccount?.providerId === 'claude' && bridge?.startClaudeLogin ? 'choose' : null)); // null | 'choose' | 'oauth'
   const [grokEntry, setGrokEntry] = useState(() => (reloginAccount?.providerId === 'grok' && bridge?.startGrokLogin ? 'choose' : null)); // null | 'choose' | 'device'
   const [grokBotEntry, setGrokBotEntry] = useState(() => (reloginAccount?.providerId === 'grokbot' && bridge?.startGrokBotLogin ? 'choose' : null)); // null | 'choose' | 'oauth'
-  const [mimoLoginOpen, setMimoLoginOpen] = useState(false);
+  const [mimoEntry, setMimoEntry] = useState(null); // null | 'choose' | 'apikey' | 'local' | 'browser'
+  const [localMimo, setLocalMimo] = useState(null);
   // GitHub Copilot 设备码：与 Kimi 同一模式，列表只是入口，点击进入授权视图（同窗口）
   const [copilotOpen, setCopilotOpen] = useState(false);
   // CLI 渠道与 Kimi 同一模式：列表只是入口，点击进入渠道详情视图（同窗口）填写信息再导入
@@ -5601,6 +5755,7 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
   useEffect(() => {
     let active = true;
     bridge?.readCliLogins?.().then((result) => { if (active) setLogins(result || {}); }).catch((scanError) => { if (active) setError(scanError.message); });
+    bridge?.readLocalMimoAuth?.().then((result) => { if (active) setLocalMimo(result || { ok: false }); }).catch(() => { if (active) setLocalMimo({ ok: false }); });
     return () => { active = false; };
   }, []);
   const collected = useMemo(() => new Set(accounts.filter((account) => account.cliAuthSource === 'snapshot' && account.cliFingerprint && account.id !== reloginAccount?.id).map((account) => `${account.providerId}|${account.cliFingerprint}`)), [accounts, reloginAccount]);
@@ -5639,8 +5794,8 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
     const minimaxIndex = all.findIndex((channel) => channel.kind === 'minimax');
     if (minimaxIndex >= 0) all.splice(minimaxIndex, 0, ...kimiTile);
     else all.push(...kimiTile);
-    // MiMo 与 Kimi 同为「先登录后建号」渠道：浏览器登录小米账号，先入列表占位（最终位置在下方调整）
-    const mimoTile = bridge?.startMimoLogin ? [{ kind: 'mimo', name: 'Xiaomi MiMo', providerId: 'mimo', mimo: true }] : [];
+    // MiMo 磁贴始终展示（优先免登录 API Key / 本机导入，也保留旧版浏览器登录入口）
+    const mimoTile = [{ kind: 'mimo', name: 'Xiaomi MiMo', providerId: 'mimo', mimo: true }];
     if (minimaxIndex >= 0) all.splice(all.findIndex((channel) => channel.kind === 'minimax') + 1, 0, ...mimoTile);
     else all.push(...mimoTile);
     // Grok Bot 默认排在 wlbclub 前面（用户指定）：从 CLI 订阅段挪出，插到 wlb 磁贴之前；
@@ -5831,8 +5986,25 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
           onImported('grokbot', result);
         }}
       />
-      : mimoLoginOpen
-      ? <MimoBrowserLoginPanel mode="import" exitLabel="返回" onExit={() => setMimoLoginOpen(false)} onFinish={() => setMimoLoginOpen(false)} onImported={(_kind, result) => {
+      : mimoEntry === 'choose'
+      ? <MimoEntryChooser
+        localInfo={localMimo}
+        canLocal={Boolean(bridge?.importLocalMimoAuth)}
+        canBrowser={Boolean(bridge?.startMimoLogin)}
+        onApiKey={() => setMimoEntry('apikey')}
+        onLocal={() => setMimoEntry('local')}
+        onBrowser={() => setMimoEntry('browser')}
+        onBack={() => setMimoEntry(null)}
+      />
+      : mimoEntry === 'apikey'
+      ? <AccountModalV2 providers={providers} fixedProviderId="mimo" embedded onBack={() => setMimoEntry('choose')} onClose={onClose} onSave={onSaveAccount} onTestDraft={onTestDraft} />
+      : mimoEntry === 'local'
+      ? <MimoLocalImportPanel info={localMimo} onBack={() => setMimoEntry('choose')} onFinish={onClose} onImported={(_kind, result) => {
+        setImported((old) => ({ ...old, mimo: true }));
+        onImported('mimo', result);
+      }} />
+      : mimoEntry === 'browser'
+      ? <MimoBrowserLoginPanel mode="import" exitLabel="返回" onExit={() => setMimoEntry('choose')} onFinish={() => setMimoEntry(null)} onImported={(_kind, result) => {
         setImported((old) => ({ ...old, mimo: true }));
         onImported('mimo', result);
       }} />
@@ -5904,8 +6076,8 @@ function ImportCliLoginModal({ accounts, providers, reloginAccount = null, onClo
             }
             if (channel.mimo) {
               const done = imported.mimo;
-              const title = done ? 'Xiaomi MiMo · 本次已导入' : 'Xiaomi MiMo Token Plan · 浏览器登录小米账号，读取套餐 Credits 额度（自动区分包月 / 包年），点击登录';
-              return <button key={channel.kind} type="button" {...tileProps} className={`${tileProps.className} ${done ? 'is-disabled' : ''}`} title={title} aria-label={title} onClick={() => { if (!done && !dragMovedRef.current) { setError(''); setMimoLoginOpen(true); } }}>
+              const title = done ? 'Xiaomi MiMo · 本次已导入' : 'Xiaomi MiMo · 支持免登录 API Key（Token Plan / 按量付费）或一键导入本机 MiMo Code，点击添加';
+              return <button key={channel.kind} type="button" {...tileProps} className={`${tileProps.className} ${done ? 'is-disabled' : ''}`} title={title} aria-label={title} onClick={() => { if (!done && !dragMovedRef.current) { setError(''); setMimoEntry('choose'); } }}>
                 <Logo provider={provider} interactive={false} />
               </button>;
             }
@@ -6439,7 +6611,8 @@ function App() {
   };
   const saveAccount = async (draft) => {
     const id = `${draft.providerId}-${Date.now()}`;
-    const account = { id, providerId: draft.providerId, name: draft.name, identity: draft.identity, tags: draft.tags, endpoint: draft.endpoint, variables: draft.variables || {}, windowKeys: draft.windowKeys, timeoutSeconds: clampAccountTimeout(draft.timeoutSeconds), status: 'warning', lastChecked: new Date().toISOString(), lastError: '等待首次连接测试', windows: [] };
+    const mimoMeta = draft.providerId === 'mimo' ? { mimoAuthSource: 'api-key' } : {};
+    const account = { id, providerId: draft.providerId, name: draft.name, identity: draft.identity, tags: draft.tags, endpoint: draft.endpoint, variables: draft.variables || {}, ...mimoMeta, windowKeys: draft.windowKeys, timeoutSeconds: clampAccountTimeout(draft.timeoutSeconds), status: 'warning', lastChecked: new Date().toISOString(), lastError: '等待首次连接测试', windows: [] };
     const nextAccounts = [...accounts, account];
     if (bridge) {
       if (draft.credential || Object.keys(draft.secretVariables || {}).length) await bridge.saveCredential(id, draft.credential, draft.secretVariables || {});
@@ -6449,6 +6622,9 @@ function App() {
     }
     setAccounts(nextAccounts);
     setModal(null);
+    if (bridge && !draft.connectUsageAfterSave && draft.providerId === 'mimo') {
+      bridge.pollAccount?.(id).catch(() => {});
+    }
     if (!draft.connectUsageAfterSave || !bridge?.connectProviderUsage) return;
     try {
       const result = await bridge.connectProviderUsage(id);
@@ -6466,13 +6642,17 @@ function App() {
   };
   const updateAccount = async ({ account, name, identity, tags, endpoint, windowKeys, widgetWindowOrder, timeoutSeconds, variables, secretVariables, credential }) => {
     const cleanedOrder = Array.isArray(widgetWindowOrder) && widgetWindowOrder.length ? widgetWindowOrder : undefined;
+    const switchedMimoToKey = account.providerId === 'mimo' && Boolean(credential || secretVariables?.apiKey);
+    const shouldRefreshMimo = account.providerId === 'mimo' && (switchedMimoToKey || endpoint !== account.endpoint);
     const nextAccounts = accounts.map((item) => {
       if (item.id !== account.id) return item;
       // 标识被用户改过（含清空）就锁定：CLI 账号轮询的自动回填（cliIdentityPatch）从此尊重用户值
       const identityChanged = identity !== (item.identity ?? '');
-      const { widgetWindowOrder: _oldOrder, ...rest } = item;
+      const { widgetWindowOrder: _oldOrder, usageConnection: _oldConn, ...rest } = item;
       return {
         ...rest,
+        ...(!switchedMimoToKey && item.usageConnection ? { usageConnection: item.usageConnection } : {}),
+        ...(switchedMimoToKey ? { mimoAuthSource: 'api-key' } : {}),
         name,
         identity,
         tags,
@@ -6490,6 +6670,7 @@ function App() {
       const state = serializableState({ accounts: nextAccounts });
       lastSaved.current = JSON.stringify(state);
       await bridge.saveState(state);
+      if (shouldRefreshMimo) bridge.pollAccount?.(account.id).catch(() => {});
     }
     setAccounts(nextAccounts);
     setModal(null);
@@ -6699,7 +6880,7 @@ function App() {
         const result = await bridge.applyCcswitchImport(keys);
         if (result?.state) { setAccounts(result.state.accounts || []); setProviders(result.state.providers || []); setLastSync(result.state.lastSync || new Date().toISOString()); if (result.state.runtime) setRuntime(result.state.runtime); }
         setToast({ id: Date.now(), ok: result?.imported > 0, message: result?.imported > 0 ? `已从 cc-switch 导入 ${result.imported} 个账号` : '没有导入新账号（凭据都已存在）' });
-      }} onDeleteAccount={deleteAccount} onFinish={finishOnboarding} /> : accounts.length === 0 ? <EmptyWorkspace onAddAccount={() => setModal('account')} onOpenSettings={() => setSettingsOpen(true)} onImport={window.quotaDesk?.scanCcswitchImport ? () => setModal('import-ccswitch') : undefined} /> : historyAccount ? <HistoryView account={historyAccount} provider={providers.find((item) => item.id === historyAccount.providerId)} onBack={closeHistory} onProviderUsageState={applyProviderUsageState} settings={settings} setSettings={setSettings} onToast={setToast} /> : <StatusView accounts={accounts} providers={providers} reminderRules={settings.alerts === false ? [] : settings.reminderRules} mode={overviewMode} onModeChange={setOverviewMode} runtime={runtime} onTestAccount={testAccount} testingAccountId={testingAccountId} testResults={testResults} onOpenSettings={() => setSettingsOpen(true)} lastSync={lastSync} onRefresh={refreshAll} refreshing={refreshing} onOpenHistory={openHistory} onReorderAccounts={reorderAccounts} sortWeights={{ fiveHourRemaining: settings.periodSort5hRemaining, otherRemaining: settings.periodSortLongRemaining }} onRelogin={(account) => { const provider = providers.find((item) => item.id === account.providerId); const kind = reloginChannel(provider)?.kind || 'kimi'; setModal({ type: `${kind}-relogin`, account }); }} />}</ErrorBoundary></div>
+      }} onDeleteAccount={deleteAccount} onFinish={finishOnboarding} /> : accounts.length === 0 ? <EmptyWorkspace onAddAccount={() => setModal('account')} onOpenSettings={() => setSettingsOpen(true)} onImport={window.quotaDesk?.scanCcswitchImport ? () => setModal('import-ccswitch') : undefined} /> : historyAccount ? <HistoryView account={historyAccount} provider={providers.find((item) => item.id === historyAccount.providerId)} onBack={closeHistory} onProviderUsageState={applyProviderUsageState} settings={settings} setSettings={setSettings} onToast={setToast} /> : <StatusView accounts={accounts} providers={providers} reminderRules={settings.alerts === false ? [] : settings.reminderRules} mode={overviewMode} onModeChange={setOverviewMode} runtime={runtime} onTestAccount={testAccount} testingAccountId={testingAccountId} testResults={testResults} onOpenSettings={() => setSettingsOpen(true)} lastSync={lastSync} onRefresh={refreshAll} refreshing={refreshing} onOpenHistory={openHistory} onReorderAccounts={reorderAccounts} sortWeights={{ fiveHourRemaining: settings.periodSort5hRemaining, otherRemaining: settings.periodSortLongRemaining }} onRelogin={(account) => { const provider = providers.find((item) => item.id === account.providerId); const kind = reloginChannel(provider, account)?.kind || 'kimi'; if (kind === 'account-edit') setModal({ type: 'account-edit', account }); else setModal({ type: `${kind}-relogin`, account }); }} />}</ErrorBoundary></div>
     </main>
     {settings.showUpcomingRefresh !== false && !inUsageView && !onboardOpen && !historyAccount && accounts.length > 0 && <UpcomingRefreshBar accounts={accounts} providers={providers} onOpenHistory={openHistory} />}
     {settingsOpen && <SettingsDrawer accounts={accounts} providers={providers} settings={settings} setSettings={setSettings} onClose={() => setSettingsOpen(false)} openModal={setModal} onDeleteAccount={deleteAccount} onToggleAccountDisabled={toggleAccountDisabled} onTestAccount={testAccount} testingAccountId={testingAccountId} onEditProvider={editProvider} onUpdateAccountWidgetOrder={updateAccountWidgetOrder} onFocusWidgetAccount={focusWidgetAccount} autoLaunch={autoLaunch} onToggleAutoLaunch={toggleAutoLaunch} appVersion={appVersion} update={update} onOpenUpdate={() => setUpdateOpen(true)} onCheckUpdate={onCheckUpdate} onClearHistory={clearHistory} runtime={runtime} onExportData={exportData} onImportData={importData} dataBusy={dataBusy} onViewUsageArchive={(source) => { setSettingsOpen(false); setHistoryAccountId(null); setOverviewMode('local-usage'); setLocalUsageSource(source); }} onReopenOnboarding={() => { setSettingsOpen(false); setHistoryAccountId(null); setOnboardOpen(true); }} onOpenDevTools={bridge?.toggleDevTools ? () => bridge.toggleDevTools() : null} />}

@@ -1840,19 +1840,34 @@ const fetchMinimaxUsage = async (fetcher, options = {}) => {
     fetchedAt: new Date().toISOString(),
   };
 };
-// ── Xiaomi MiMo Token Plan（小米 Token Plan 套餐额度） ─────────────────────
-// MiMo 开放平台没有 API Key 可用的额度接口（官方与社区均确认），额度只在网页
-// 控制台展示：mimo.mi.com/platform/api/v1 下的内部接口，鉴权走小米账号
-// OAuth 的会话 Cookie（官方 Cookie 政策标注 24 小时有效期），而不是 tp-xxx API Key。
-// 登录走标准小米通行证 SSO：/platform/api/v1/genLoginUrl → account.xiaomi.com
-// → 登录成功经 /sts 回调换发平台会话 Cookie。旧 platform.xiaomimimo.com 仅保留
-// 跳转兼容，不再作为请求起点。接口形状参考 Javis603/token-monitor 的
-// src/shared/providers/mimo/limits.js 与 cc-switch issue #2488 的社区抓包。
+// ── Xiaomi MiMo（开放平台 API Key + 控制台 Cookie 双模式） ──────────────────
+// 开放平台现已提供官方 Bearer API Key 资产查询端点（mimo.mi.com/docs/zh-CN/api/asset/）：
+// - Token Plan（tp- / ttp-）：GET https://token-plan-{cn|sgp|ams}.xiaomimimo.com/v1/platform/token_plan
+// - 按量付费（sk-）：GET https://api.xiaomimimo.com/v1/platform/balance
+// 存量通过「浏览器登录小米账号」保存会话 Cookie 的账号仍继续走 mimo.mi.com/platform/api/v1
+// 内部接口（参考 Javis603/token-monitor 与 cc-switch issue #2488），两者共存兼容。
 const MIMO_PLATFORM_ORIGIN = 'https://mimo.mi.com';
 const MIMO_CONSOLE_URL = `${MIMO_PLATFORM_ORIGIN}/platform/console/plan-manage`;
 const MIMO_API_BASE = `${MIMO_PLATFORM_ORIGIN}/platform/api/v1`;
+const MIMO_DEFAULT_TOKEN_PLAN_ORIGIN = 'https://token-plan-cn.xiaomimimo.com';
+const MIMO_DEFAULT_PAYG_ORIGIN = 'https://api.xiaomimimo.com';
+const MIMO_API_TOKEN_PLAN_PATH = '/v1/platform/token_plan';
+const MIMO_API_BALANCE_PATH = '/v1/platform/balance';
+const MIMO_OPEN_HOSTS = new Set([
+  'token-plan-cn.xiaomimimo.com',
+  'token-plan-sgp.xiaomimimo.com',
+  'token-plan-ams.xiaomimimo.com',
+  'api.xiaomimimo.com',
+]);
+const MIMO_REGION_PRESETS = Object.freeze([
+  { id: 'plan-cn', label: 'Token Plan · 中国', origin: 'https://token-plan-cn.xiaomimimo.com', mode: 'token_plan' },
+  { id: 'plan-sgp', label: 'Token Plan · 新加坡', origin: 'https://token-plan-sgp.xiaomimimo.com', mode: 'token_plan' },
+  { id: 'plan-ams', label: 'Token Plan · 欧洲', origin: 'https://token-plan-ams.xiaomimimo.com', mode: 'token_plan' },
+  { id: 'api', label: '按量付费（Pay as you go）', origin: 'https://api.xiaomimimo.com', mode: 'balance' },
+]);
 const MIMO_LABEL = 'MiMo 平台';
 const MIMO_AUTH_EXPIRED_MESSAGE = 'MiMo 官方账号登录已失效，请重新连接';
+const MIMO_API_AUTH_EXPIRED_MESSAGE = 'MiMo API Key 无效或已失效，请在「设置 → 账号与凭据」中编辑该账号更换 API Key';
 const MIMO_TIMEZONE_OFFSET_SEC = 8 * 60 * 60;
 // 平台会话 Cookie 按官方政策 24 小时过期；通行证 Cookie（passToken 等）长期
 // 有效，是会话过期后静默续期的关键——登录窗口重放 genLoginUrl 时，通行证
@@ -1863,6 +1878,57 @@ const MIMO_PASSPORT_HOSTS = new Set(['account.xiaomi.com', 'i.account.xiaomi.com
 const MIMO_LOGIN_HOSTS = new Set([...MIMO_PLATFORM_HOSTS, ...MIMO_PASSPORT_HOSTS]);
 // 官方账号登录态在加密存储里的变量名（与 main.cjs 的 PROVIDER_USAGE_AUTH_KEY 同源）
 const PROVIDER_USAGE_AUTH_KEY = 'providerUsageAuth';
+
+const normalizeMimoApiKey = (raw) => {
+  const text = String(raw || '').trim().replace(/^Bearer\s+/i, '').trim();
+  if (!text || text.length > 4096 || /[\u0000-\u0020\u007f\s]/.test(text)) return '';
+  return text;
+};
+
+const isMimoOpenApiHost = (host) => {
+  const normalized = String(host || '').trim().toLowerCase();
+  return MIMO_OPEN_HOSTS.has(normalized) || /^token-plan-[a-z0-9-]+\.xiaomimimo\.com$/.test(normalized);
+};
+
+// 解析 MiMo 开放平台节点：支持用户填完整推理 Base URL（如 .../v1 或 .../anthropic）
+// 或直接填区域 origin；未指定或仍为控制台网页域名时，按 Key 前缀（sk- → 按量付费，
+// 否则默认中国区 Token Plan）回落，避免跨区域或泄露 Key 到第三方域名。
+const normalizeMimoOrigin = (rawEndpoint, apiKey = '') => {
+  const raw = String(rawEndpoint || '').trim();
+  const fallbackOrigin = String(apiKey || '').startsWith('sk-')
+    ? MIMO_DEFAULT_PAYG_ORIGIN
+    : MIMO_DEFAULT_TOKEN_PLAN_ORIGIN;
+  if (!raw) return fallbackOrigin;
+  let parsed;
+  try { parsed = new URL(raw); }
+  catch {
+    try { parsed = new URL(`https://${raw}`); }
+    catch { throw new ProviderUsageError('MiMo 接口地址格式无效', 'INVALID_ARGUMENT'); }
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (MIMO_PLATFORM_HOSTS.has(host)) return fallbackOrigin;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || (parsed.port && parsed.port !== '443') || !isMimoOpenApiHost(host)) {
+    throw new ProviderUsageError('MiMo API 接口仅支持 xiaomimimo.com 官方节点', 'INVALID_ARGUMENT');
+  }
+  return parsed.origin;
+};
+
+const resolveMimoApiRequest = (endpoint, apiKeyRaw) => {
+  const apiKey = normalizeMimoApiKey(apiKeyRaw);
+  if (!apiKey) throw new ProviderUsageError('缺少 MiMo API Key', 'AUTH_MISSING');
+  const origin = normalizeMimoOrigin(endpoint, apiKey);
+  const host = new URL(origin).hostname.toLowerCase();
+  const mode = host === 'api.xiaomimimo.com' ? 'balance' : 'token_plan';
+  const path = mode === 'balance' ? MIMO_API_BALANCE_PATH : MIMO_API_TOKEN_PLAN_PATH;
+  return { mode, origin, url: `${origin}${path}`, apiKey };
+};
+
+const normalizeMimoBalanceCurrency = (value) => {
+  const raw = String(value ?? '').trim().toUpperCase();
+  if (!raw || raw === '¥' || raw === '￥' || raw === 'RMB') return 'CNY';
+  if (raw === '$') return 'USD';
+  return validCurrency(raw) ? raw : 'CNY';
+};
 
 const isAllowedMimoLoginUrl = (rawUrl) => {
   try {
@@ -2085,6 +2151,99 @@ const fetchMimoSnapshot = async (fetcher, options = {}) => {
   return { plan, detail, balance };
 };
 
+// 解析开放平台 GET /v1/platform/token_plan 响应（与小米文档及 magpie readXiaomiTokenPlan 对齐）
+const mimoApiTokenPlanSnapshot = (payload) => {
+  const data = objectOf(payload?.data) && payload?.quota === undefined ? payload.data : (objectOf(payload) ? payload : null);
+  const quota = objectOf(data?.quota);
+  const period = objectOf(data?.period);
+  const total = finiteNumber(quota?.total_credits ?? quota?.totalCredits);
+  const used = finiteNumber(quota?.used_credits ?? quota?.usedCredits);
+  const remainingRaw = finiteNumber(quota?.remaining_credits ?? quota?.remainingCredits);
+  if (!quota || total === null || total <= 0 || (used === null && remainingRaw === null)) {
+    throw new ProviderUsageError('MiMo 账号没有识别到 Token Plan 套餐 Credits（可能尚未订阅）', 'SCHEMA_INCOMPATIBLE');
+  }
+  const usedCredits = used !== null
+    ? Math.max(0, used)
+    : Math.max(0, total - Math.max(0, remainingRaw));
+  const usedPercent = Math.max(0, Math.min(100, (usedCredits / total) * 100));
+  const resetsAt = mimoPlanTimestamp(period?.end_at ?? period?.endAt);
+  const periodStartAt = mimoPlanTimestamp(period?.start_at ?? period?.startAt);
+  const label = ['plan_code', 'planCode', 'plan_name', 'planName']
+    .map((key) => (typeof data?.[key] === 'string' ? data[key].trim() : ''))
+    .find(Boolean) || null;
+  return {
+    kind: 'token_plan',
+    plan: { name: 'token_plan', used: usedCredits, limit: total, usedPercent },
+    detail: { label, resetsAt, periodStartAt, active: true, expired: false, status: 'active' },
+    balance: null,
+  };
+};
+
+// 解析开放平台 GET /v1/platform/balance 响应（与小米文档及 magpie readXiaomiBalance 对齐）
+const mimoApiBalanceSnapshot = (payload) => {
+  const data = objectOf(payload?.data) && !Array.isArray(payload?.balance_infos)
+    ? payload.data
+    : (objectOf(payload) ? payload : null);
+  const infos = Array.isArray(data?.balance_infos) ? data.balance_infos : [];
+  const byCurrency = new Map();
+  for (const item of infos) {
+    if (!objectOf(item)) continue;
+    const total = finiteNumber(item.total_available ?? item.totalAvailable);
+    if (total === null) continue;
+    const currency = normalizeMimoBalanceCurrency(item.currency);
+    const prev = byCurrency.get(currency);
+    if (!prev || total > prev.balance) {
+      byCurrency.set(currency, {
+        currency,
+        balance: total,
+        cashBalance: finiteNumber(item.cash_balance ?? item.cashBalance),
+        giftBalance: finiteNumber(item.gift_balance ?? item.giftBalance),
+        creditAvailable: finiteNumber(item.credit_available ?? item.creditAvailable),
+      });
+    }
+  }
+  if (!byCurrency.size) {
+    throw new ProviderUsageError('MiMo 响应中没有可用余额字段', 'SCHEMA_INCOMPATIBLE');
+  }
+  const rank = { CNY: 0, USD: 1 };
+  const balances = [...byCurrency.values()].sort((left, right) => (rank[left.currency] ?? 9) - (rank[right.currency] ?? 9) || left.currency.localeCompare(right.currency));
+  return {
+    kind: 'balance',
+    isAvailable: data?.is_available !== false,
+    balances,
+  };
+};
+
+// 免登录 API Key 直查 MiMo 开放平台套餐额度或按量钱包余额
+const fetchMimoApiSnapshot = async (fetcher, options = {}) => {
+  if (typeof fetcher !== 'function') throw new ProviderUsageError('缺少网络请求实现', 'INVALID_ARGUMENT');
+  const timeoutMs = usageTimeoutMs(options.timeoutMs);
+  const signal = normalizeAbortSignal(options.signal);
+  throwIfAborted(signal);
+  const resolved = resolveMimoApiRequest(options.endpoint, options.apiKey);
+  const payload = await requestProviderJson({
+    label: MIMO_LABEL,
+    fetcher,
+    url: resolved.url,
+    headers: { Authorization: `Bearer ${resolved.apiKey}` },
+    timeoutMs,
+    signal,
+    authMessage: MIMO_API_AUTH_EXPIRED_MESSAGE,
+    isBusinessAuthError: (body) => Number(body?.code) === 401 || Number(body?.code) === 403,
+    businessError: (body) => {
+      if (body?.error && typeof body.error === 'object') {
+        const msg = String(body.error.message || body.error.msg || '未知错误').slice(0, 120);
+        return `MiMo 平台返回错误：${msg}`;
+      }
+      if (body?.code !== undefined && body?.code !== null && Number(body.code) !== 0) {
+        return `MiMo 平台返回错误：${String(body?.message || body?.msg || '未知错误').slice(0, 120)}`;
+      }
+      return null;
+    },
+  });
+  return resolved.mode === 'balance' ? mimoApiBalanceSnapshot(payload) : mimoApiTokenPlanSnapshot(payload);
+};
+
 // 登录探针：余额接口能读通即证明会话有效（token-monitor 同款判据）
 const probeMimoSession = async (fetcher, options = {}) => {
   const timeoutMs = usageTimeoutMs(options.timeoutMs);
@@ -2200,10 +2359,15 @@ module.exports = {
   isMinimaxCookieDomain,
   normalizeMinimaxOrigin,
   fetchMimoSnapshot,
+  fetchMimoApiSnapshot,
   fetchMimoUsage,
   fetchMimoProfile,
   probeMimoSession,
   MIMO_CONSOLE_URL,
+  MIMO_REGION_PRESETS,
+  normalizeMimoApiKey,
+  normalizeMimoOrigin,
+  resolveMimoApiRequest,
   isAllowedMimoLoginUrl,
   isMimoCookieDomain,
   mimoCookieHeader,
@@ -2232,12 +2396,17 @@ module.exports = {
     DEEPSEEK_LOGIN_HOSTS,
     MIMO_PLATFORM_ORIGIN,
     MIMO_API_BASE,
+    MIMO_DEFAULT_TOKEN_PLAN_ORIGIN,
+    MIMO_DEFAULT_PAYG_ORIGIN,
+    MIMO_REGION_PRESETS,
     MIMO_LOGIN_HOSTS,
     MIMO_SESSION_COOKIE_TTL_MS,
     MIMO_TIMEZONE_OFFSET_SEC,
     mimoUsageItem,
     mimoPlanDetail,
     mimoBalanceOf,
+    mimoApiTokenPlanSnapshot,
+    mimoApiBalanceSnapshot,
     mimoCookieHeader,
     buildMonthChunks,
     normalizeSummary,

@@ -189,6 +189,7 @@ test('按域名后缀匹配厂商（内置别名 + 自定义厂商 endpoint）',
     { id: 'wlb', requestConfig: { endpoint: 'https://codex.wlbclub.com/v1/usage' } },
     { id: 'custom', requestConfig: { adapterMode: 'script', variables: [{ key: 'endpoint', defaultValue: 'https://api.example.io/v1/usage' }] } },
     { id: 'kimi-subscription', requestConfig: {} },
+    { id: 'mimo', requestConfig: { endpoint: 'https://token-plan-cn.xiaomimimo.com' } },
   ];
   assert.equal(matchProviderId('https://open.bigmodel.cn/api/', providers), 'zai');
   assert.equal(matchProviderId('https://api.z.ai/v1', providers), 'zai');
@@ -198,6 +199,11 @@ test('按域名后缀匹配厂商（内置别名 + 自定义厂商 endpoint）',
   // kimi 的 API Key 条目并入 kimi-subscription 渠道（域名别名匹配，无独立渠道）
   assert.equal(matchProviderId('https://api.kimi.com/coding/', providers), 'kimi-subscription');
   assert.equal(matchProviderId('https://kimi.com/coding/', providers), 'kimi-subscription');
+  // Xiaomi MiMo 开放平台区域节点与按量节点
+  assert.equal(matchProviderId('https://token-plan-cn.xiaomimimo.com/v1', providers), 'mimo');
+  assert.equal(matchProviderId('https://token-plan-sgp.xiaomimimo.com/anthropic', providers), 'mimo');
+  assert.equal(matchProviderId('https://api.xiaomimimo.com/v1', providers), 'mimo');
+  assert.equal(matchProviderId('https://mimo.mi.com/platform', providers), 'mimo');
 });
 
 // Kimi 渠道双登录：无扫码快照的账号是 API Key 模式，走 usages 端点（仅 5 小时 / 7 天，无月额度）

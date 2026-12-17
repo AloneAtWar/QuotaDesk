@@ -88,14 +88,15 @@ const builtinConfigs = {
   })`,
     variables: scriptVariables('https://api.minimaxi.com/v1/api/openplatform/coding_plan/remains'),
   },
-  // Xiaomi MiMo Token Plan：专属适配（poller.cjs queryMimoQuota），额度来自
-  // mimo.mi.com/platform 控制台内部接口，凭据是「连接官方账号」捕获的小米
-  // 账号会话 Cookie（加密保存，24 小时过期由主进程静默续期），无需 API Key。
-  // 窗口按套餐周期自动区分：包月挂 monthly（「1个月」），包年挂 yearly（「1年」）；
-  // 两种周期都参与浪费统计（重置时未用完的 Credits）
+  // Xiaomi MiMo（开放平台 Token Plan & 按量付费）：专属适配（poller.cjs queryMimoQuota）。
+  // 支持直接使用 API Key（tp-/ttp- 查区域节点 /v1/platform/token_plan，sk- 查
+  // api.xiaomimimo.com/v1/platform/balance），无需浏览器登录；同时兼容存量
+  // 通过「连接官方账号」保存网页会话 Cookie 的账号。
+  // Token Plan 窗口按套餐周期自动区分包月 monthly / 包年 yearly（均参与浪费统计），
+  // 按量付费使用按币种隔离的 balance_cny / balance_usd。
   mimo: {
-    endpoint: 'https://mimo.mi.com/platform',
-    windows: ['monthly', 'yearly'], wasteWindows: ['monthly', 'yearly'], adapterMode: 'mimo', auth: 'none', credentialRequired: false,
+    endpoint: 'https://token-plan-cn.xiaomimimo.com',
+    windows: ['monthly', 'yearly', 'balance_cny', 'balance_usd'], wasteWindows: ['monthly', 'yearly'], adapterMode: 'mimo', auth: 'none', credentialRequired: false,
   },
   // Claude / Codex / Gemini 官方订阅：专属适配（cli-quota.cjs），复用本机 CLI 登录态
   claude: { windows: ['five_hour', 'weekly'], wasteWindows: ['weekly'], adapterMode: 'claude', auth: 'none', credentialRequired: false },

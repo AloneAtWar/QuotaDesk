@@ -28,6 +28,8 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFileSync } = require('node:child_process');
+const { detectMimocodeRoots } = require('./cli-usage/paths.cjs');
+const { MIMO_REGION_PRESETS, normalizeMimoApiKey, resolveMimoApiRequest } = require('./provider-usage.cjs');
 
 const CLI_KINDS = ['claude', 'codex', 'gemini', 'kimi', 'grok', 'copilot', 'grokbot', 'antigravity'];
 // 快照在加密凭据 variables 里的键名；只在主进程读写，不进渲染进程
@@ -1505,6 +1507,44 @@ async function fetchWithCliAuth(kind, { auth, source, fetcher, timeoutMs, buildR
   return response;
 }
 
+// 读取本机 MiMo Code 登录凭据（~/.local/share/mimocode/auth.json，支持 MIMOCODE_DATA_DIR / XDG_DATA_HOME / WSL）：
+// 只在导入时读取一次，把 API Key 与区域节点复制进 Quota Desk 加密凭据，不联动后续切换。
+const readMimocodeLocalAuth = ({ roots = null } = {}) => {
+  const candidates = Array.isArray(roots) ? roots : detectMimocodeRoots();
+  for (const root of candidates) {
+    const rootPath = typeof root === 'string' ? root : root?.rootPath;
+    if (!rootPath) continue;
+    const auth = readJsonFile(path.join(rootPath, 'auth.json'));
+    if (!auth || typeof auth !== 'object') continue;
+    const entries = auth.xiaomi && typeof auth.xiaomi === 'object' ? [auth.xiaomi] : Object.values(auth);
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      const apiKey = normalizeMimoApiKey(entry.key || entry.apiKey || entry.api_key);
+      if (!apiKey) continue;
+      const rawBase = String(entry.metadata?.base_url || entry.base_url || entry.baseUrl || '').trim();
+      // 若没有明确 auth.xiaomi 键且未提供 base_url，只识别 tp-/ttp- Token Plan Key，避免误判其它厂商 Key
+      if (!auth.xiaomi && !rawBase && !/^t?tp-/i.test(apiKey)) continue;
+      let resolved;
+      try { resolved = resolveMimoApiRequest(rawBase, apiKey); }
+      catch { continue; }
+      const uid = String(entry.metadata?.uid || entry.uid || '').trim().slice(0, 64);
+      const preset = MIMO_REGION_PRESETS.find((item) => item.origin === resolved.origin);
+      const keyTail = apiKey.length > 10 ? `${apiKey.slice(0, 6)}…${apiKey.slice(-4)}` : '****';
+      return {
+        apiKey,
+        endpoint: resolved.origin,
+        mode: resolved.mode,
+        regionLabel: preset?.label || resolved.origin.replace(/^https:\/\//i, ''),
+        uid,
+        keyTail,
+        display: uid || keyTail,
+        sourceLabel: (typeof root === 'object' && root?.rootLabel) || '~/.local/share/mimocode',
+      };
+    }
+  }
+  return null;
+};
+
 module.exports = {
   CLI_KINDS,
   SNAPSHOT_KEY,
@@ -1517,6 +1557,7 @@ module.exports = {
   liveAuthPath,
   grokAuthPath,
   readLiveAuth,
+  readMimocodeLocalAuth,
   readClaudeProfile,
   claudeProfileOf,
   claudeProfileMatches,

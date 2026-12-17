@@ -43,10 +43,10 @@ export const adapterRegistry = {
   },
   mimo: {
     id: 'mimo',
-    label: 'Xiaomi MiMo Token Plan',
-    endpoint: '',
-    auth: 'none',
-    windows: ['monthly', 'yearly'],
+    label: 'Xiaomi MiMo',
+    endpoint: 'https://token-plan-cn.xiaomimimo.com',
+    auth: 'bearer',
+    windows: ['monthly', 'yearly', 'balance_cny', 'balance_usd'],
   },
   claude: {
     id: 'claude',

@@ -80,7 +80,7 @@ const { mergeMainOwnedUsageConnections } = require('./provider-usage-state.cjs')
 const { createCliUsageService } = require('./cli-usage/index.cjs');
 const { UsageSyncService } = require('./usage-sync/index.cjs');
 const { buildExportPackage, validateExportPackage, mergeImportPackage } = require('./import-export.cjs');
-const { CLI_KINDS, SNAPSHOT_KEY, readLiveAuth, cliIdentity, resolveCliAuth, authVersionMatches, writeLiveIfCurrent, fetchWithCliAuth, refreshTokenOf, claudeProfileOf, claudeProfileMatches, isClaudeIsolatedAuth, claudeRefreshExpiryMs, CLAUDE_PROFILE_KEY, COPILOT_CLIENT_ID, COPILOT_DEVICE_CODE_URL, COPILOT_TOKEN_URL, COPILOT_SCOPE, configureCooldownPersistence, clearCooldownForAuth, __antigravity: agyAuthHelpers } = require('./cli-auth.cjs');
+const { CLI_KINDS, SNAPSHOT_KEY, readLiveAuth, readMimocodeLocalAuth, cliIdentity, resolveCliAuth, authVersionMatches, writeLiveIfCurrent, fetchWithCliAuth, refreshTokenOf, claudeProfileOf, claudeProfileMatches, isClaudeIsolatedAuth, claudeRefreshExpiryMs, CLAUDE_PROFILE_KEY, COPILOT_CLIENT_ID, COPILOT_DEVICE_CODE_URL, COPILOT_TOKEN_URL, COPILOT_SCOPE, configureCooldownPersistence, clearCooldownForAuth, __antigravity: agyAuthHelpers } = require('./cli-auth.cjs');
 const { startAntigravityCliLogin, sweepStaleUsageHomes, clearAntigravitySignInHold, proxyConfigFromElectronResolved } = require('./antigravity-cli.cjs');
 const { startCodexBrowserLogin, startCodexDeviceLogin } = require('./codex-login.cjs');
 const { startClaudeCliLogin, sweepStaleClaudeLoginDirs } = require('./claude-cli-login.cjs');
@@ -115,6 +115,8 @@ const {
   fetchMimoUsage,
   fetchMimoProfile,
   probeMimoSession,
+  normalizeMimoApiKey,
+  resolveMimoApiRequest,
   MIMO_CONSOLE_URL,
   isAllowedMimoLoginUrl,
   isMimoCookieDomain,
@@ -682,8 +684,7 @@ const ensureCliProviders = (providers) => {
     { id: 'grok', name: 'Grok', legalName: 'xAI Grok', monogram: 'G', tone: 'slate', adapter: 'grok', logo: './logos/grok.png' },
     { id: 'grokbot', name: 'Grok Bot', legalName: 'xAI Grok Bot', monogram: 'G', tone: 'slate', adapter: 'grokbot', logo: './logos/grokbot.png' },
     { id: 'minimax', name: 'MiniMax', legalName: 'MiniMax Coding Plan', monogram: 'M', tone: 'mint', adapter: 'minimax', logo: './logos/minimax.svg' },
-    // MiMo Token Plan：额度接口只认网页会话 Cookie（无 API Key 端点），账号
-    // 凭据即「连接官方账号」捕获的小米账号登录，轮询与静默续期都在主进程
+    // Xiaomi MiMo（开放平台 Token Plan & 按量付费）：支持 API Key 免登录直查与存量 Cookie 兼容
     { id: 'mimo', name: 'Xiaomi MiMo', legalName: 'Xiaomi MiMo Token Plan', monogram: 'M', tone: 'coral', adapter: 'mimo', logo: './logos/mimo.webp' },
     { id: 'claude', name: 'Claude', legalName: 'Claude Code', monogram: 'C', tone: 'coral', adapter: 'claude', logo: './logos/claude.jpg' },
     { id: 'codex', name: 'Codex', legalName: 'OpenAI Codex', monogram: 'O', tone: 'mint', adapter: 'codex', logo: './logos/codex.svg' },
@@ -744,14 +745,26 @@ const migrateProvider = (provider) => {
         requestConfig: {
           ...kimiEndpointSeeded.requestConfig,
           windows: builtinConfig.windows,
+          mimoBalanceSeeded: true,
           ...(Array.isArray(kimiEndpointSeeded.requestConfig?.wasteWindows) && !kimiEndpointSeeded.requestConfig.wasteWindows.length
             ? { wasteWindows: builtinConfig.wasteWindows }
             : {}),
         },
       }
-    : kimiEndpointSeeded;
+    : (provider.id === 'mimo' && Array.isArray(kimiEndpointSeeded.requestConfig?.windows)
+      && !kimiEndpointSeeded.requestConfig?.mimoBalanceSeeded
+      && !kimiEndpointSeeded.requestConfig.windows.includes('balance_cny')
+      ? {
+          ...kimiEndpointSeeded,
+          requestConfig: {
+            ...kimiEndpointSeeded.requestConfig,
+            windows: [...new Set([...kimiEndpointSeeded.requestConfig.windows, 'balance_cny', 'balance_usd'])],
+            mimoBalanceSeeded: true,
+          },
+        }
+      : kimiEndpointSeeded);
   const mimoEndpointSeeded = provider.id === 'mimo' && builtinConfig?.endpoint
-    && ['https://platform.xiaomimimo.com', 'https://platform.xiaomimimo.com/'].includes(refreshedWindows.requestConfig?.endpoint)
+    && ['https://platform.xiaomimimo.com', 'https://platform.xiaomimimo.com/', 'https://mimo.mi.com/platform', 'https://mimo.mi.com/platform/'].includes(refreshedWindows.requestConfig?.endpoint)
     ? { ...refreshedWindows, requestConfig: { ...refreshedWindows.requestConfig, endpoint: builtinConfig.endpoint } }
     : refreshedWindows;
   const website = provider.website === undefined || (provider.id === 'mimo' && provider.website === 'https://platform.xiaomimimo.com')
@@ -791,9 +804,19 @@ const migrateAccount = (account) => {
     return { ...normalized, windowKeys: [...normalized.windowKeys, 'daily'] };
   }
   // MiMo 额度窗口从单一 Credits 改为按套餐周期出窗口（包月 → monthly「1个月」，包年 →
-  // yearly「1年」）：已显式选过窗口的存量账号把 mimo_plan 换成两个新键，巡检出哪个显示哪个
-  if (normalized.providerId === 'mimo' && Array.isArray(normalized.windowKeys) && normalized.windowKeys.includes('mimo_plan')) {
-    return { ...normalized, windowKeys: [...normalized.windowKeys.filter((key) => key !== 'mimo_plan'), 'monthly', 'yearly'] };
+  // yearly「1年」）：已显式选过窗口的存量账号把 mimo_plan 换成两个新键，巡检出哪个显示哪个；
+  // 顺带补齐 mimoAuthSource（cookie / api-key）供界面区分失效动作与表单状态。
+  if (normalized.providerId === 'mimo') {
+    let next = Array.isArray(normalized.windowKeys) && normalized.windowKeys.includes('mimo_plan')
+      ? { ...normalized, windowKeys: [...normalized.windowKeys.filter((key) => key !== 'mimo_plan'), 'monthly', 'yearly'] }
+      : normalized;
+    if (!next.mimoAuthSource) {
+      if (next.usageConnection) next = { ...next, mimoAuthSource: 'cookie' };
+      else if (/\.xiaomimimo\.com$/i.test((() => { try { return new URL(String(next.endpoint || '')).hostname; } catch { return ''; } })())) {
+        next = { ...next, mimoAuthSource: 'api-key' };
+      }
+    }
+    return next;
   }
   // DeepSeek 多币种隔离升级：存量 windowKeys=['balance'] 扩成 ['balance_cny', 'balance_usd']，
   // 已缓存的实时窗口也按币种归位，避免升级重启前卡片与新历史断层
@@ -1673,6 +1696,9 @@ const queryAccountWithSilentRenewal = async (account, provider, options = {}) =>
     return await run();
   } catch (error) {
     if (error?.authStatus !== 'reauth_required' || account.providerId !== 'mimo') throw error;
+    // API Key 模式不需要也不走隐藏浏览器 Cookie 续期
+    const secrets = store.getSecrets(account.id);
+    if (normalizeMimoApiKey(secrets.variables?.apiKey || secrets.credential)) throw error;
     const config = PROVIDER_USAGE_CONFIGS.mimo;
     // 从未连接过官方账号：没有可续期的登录态，直接交还可行动的错误
     if (!readProviderUsageAuth(account.id)) throw error;
@@ -2013,7 +2039,7 @@ function createTray() {
   tray.on('double-click', () => showMainWindow());
 }
 
-const windowSummaryLabels = { five_hour: '5小时', daily: '1天', weekly: '7天', monthly: '1个月', balance: '余额' };
+const windowSummaryLabels = { five_hour: '5小时', daily: '1天', weekly: '7天', monthly: '1个月', yearly: '1年', balance: '余额', balance_cny: '余额', balance_usd: '余额' };
 const formatWindowSummary = (windows) => (windows || [])
   .map((item) => `${windowSummaryLabels[item.key] || item.key} ${item.unit === '%' ? `${Math.round(Number(item.remaining) || 0)}%` : `${item.amount ?? item.remaining}${item.unit ? ` ${item.unit}` : ''}`}`)
   .join(' · ') || '没有可用额度窗口';
@@ -2082,11 +2108,29 @@ function registerIpc() {
     await removalCleanup;
     return saved;
   });
-  ipcMain.handle('credential:save', (_event, { accountId, credential = '', variables }) => {
+  ipcMain.handle('credential:save', async (_event, { accountId, credential = '', variables }) => {
     const hasVariables = variables && Object.values(variables).some((value) => String(value || '').trim());
     if (!accountId) throw new Error('缺少账号 ID');
     if (!String(credential).trim() && !hasVariables) return true;
-    return store.saveCredential(accountId, String(credential).trim(), variables);
+    const ok = store.saveCredential(accountId, String(credential).trim(), variables);
+    const savedApiKey = normalizeMimoApiKey(String(credential).trim() || String(variables?.apiKey || '').trim());
+    if (savedApiKey) {
+      const current = migrateState(store.loadState());
+      const target = (current?.accounts || []).find((account) => account.id === accountId && account.providerId === 'mimo');
+      if (target) {
+        store.deleteSecretVariable(accountId, PROVIDER_USAGE_AUTH_KEY);
+        if (target.usageConnection) await disconnectProviderUsage(accountId).catch(() => {});
+        if (target.mimoAuthSource !== 'api-key') {
+          const latest = migrateState(store.loadState());
+          if (latest) {
+            const nextAccounts = (latest.accounts || []).map((account) => (account.id === accountId ? { ...account, mimoAuthSource: 'api-key' } : account));
+            const nextSaved = store.saveState(cleanState({ ...latest, accounts: nextAccounts }));
+            sendState(nextSaved);
+          }
+        }
+      }
+    }
+    return ok;
   });
   ipcMain.handle('credential:delete', (_event, accountId) => deleteAccountLocalData(String(accountId || '')));
   ipcMain.handle('quota:poll-all', () => pollState(null, { manual: true }));
@@ -3412,6 +3456,7 @@ function registerIpc() {
         if (conflict) return { imported: 0, duplicate: true, name: conflict.name, state: migrateState(store.loadState()) };
       }
       const previous = readProviderUsageAuth(reloginId);
+      store.clearCredentialValue(reloginId);
       saveProviderUsageAuth(reloginId, config, null, previous?.connectedAt, entry.cookies);
       clearProviderUsageCache(reloginId);
       const customName = String(options?.name || '').trim();
@@ -3419,7 +3464,7 @@ function registerIpc() {
       // 自动生成的标识（邮箱 / …尾号）跟随新登录更新，用户手填的标识不动
       const nextIdentity = (!target.identity || target.identity.startsWith('…') || /.+@.+\..+/.test(target.identity || '')) ? (display || target.identity) : target.identity;
       const updatedAccounts = (state.accounts || []).map((account) => account.id === reloginId
-        ? { ...account, identity: nextIdentity, ...(customName ? { name: customName } : {}), ...(customTags ? { tags: customTags } : {}), status: 'active', authStatus: null, lastError: null }
+        ? { ...account, identity: nextIdentity, mimoAuthSource: 'cookie', ...(customName ? { name: customName } : {}), ...(customTags ? { tags: customTags } : {}), status: 'active', authStatus: null, lastError: null }
         : account);
       const saved = store.saveState(cleanState({ ...state, accounts: updatedAccounts }));
       sendState(saved);
@@ -3443,6 +3488,7 @@ function registerIpc() {
       name: customName || provider.name,
       identity: display,
       tags: customTags,
+      mimoAuthSource: 'cookie',
       windowKeys: provider.requestConfig?.windows?.length ? provider.requestConfig.windows : ['monthly', 'yearly'],
       windows: [],
       status: 'active',
@@ -3455,6 +3501,69 @@ function registerIpc() {
     markProviderUsageConnected(id, config, entry.connectedAt, true);
     await pollState([id]).catch(() => {});
     return { imported: 1, duplicate: false, name: account.name, display, state: migrateState(store.loadState()) };
+  });
+
+  // ── 本机 MiMo Code 凭据读取与免登录一键导入 ───────────────────────────────
+  const mimoExistingKeyMap = (accounts) => {
+    const map = new Map();
+    for (const account of accounts || []) {
+      const secrets = store.getSecrets(account.id);
+      const key = normalizeMimoApiKey(secrets.variables?.apiKey || secrets.credential);
+      if (key && !map.has(key)) map.set(key, account);
+    }
+    return map;
+  };
+  ipcMain.handle('mimo:read-local', () => {
+    const local = readMimocodeLocalAuth();
+    if (!local) return { ok: false };
+    const state = migrateState(store.loadState());
+    const existing = mimoExistingKeyMap(state?.accounts).get(local.apiKey) || null;
+    return {
+      ok: true,
+      display: local.display,
+      uid: local.uid,
+      endpoint: local.endpoint,
+      mode: local.mode,
+      regionLabel: local.regionLabel,
+      keyTail: local.keyTail,
+      sourceLabel: local.sourceLabel,
+      duplicateOfExisting: Boolean(existing),
+      existingName: existing?.name || '',
+    };
+  });
+  ipcMain.handle('mimo:import-local', async (_event, options = {}) => {
+    const local = readMimocodeLocalAuth();
+    if (!local) throw new Error('本机未检测到 MiMo Code 登录配置（~/.local/share/mimocode/auth.json）');
+    const state = migrateState(store.loadState());
+    if (!state) throw new Error('桌面状态尚未初始化');
+    const provider = (state.providers || []).find((item) => item.id === 'mimo');
+    if (!provider) throw new Error('找不到厂商配置：mimo');
+    const existing = mimoExistingKeyMap(state.accounts).get(local.apiKey);
+    if (existing) return { imported: 0, duplicate: true, name: existing.name, state: migrateState(store.loadState()) };
+    const resolved = resolveMimoApiRequest(options?.endpoint || local.endpoint, local.apiKey);
+    const id = `mimo-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    store.saveCredential(id, local.apiKey);
+    const customName = String(options?.name || '').trim();
+    const customTags = (Array.isArray(options?.tags) ? options.tags : []).map((tag) => String(tag).trim()).filter(Boolean);
+    const account = {
+      id,
+      providerId: 'mimo',
+      name: customName || provider.name,
+      identity: local.uid || '',
+      tags: customTags,
+      endpoint: resolved.origin,
+      mimoAuthSource: 'api-key',
+      windowKeys: resolved.mode === 'balance' ? ['balance_cny', 'balance_usd'] : ['monthly', 'yearly'],
+      windows: [],
+      status: 'active',
+      lastError: null,
+      lastChecked: null,
+      lastTestAt: null,
+    };
+    const saved = store.saveState(cleanState({ ...state, accounts: [...(state.accounts || []), account] }));
+    sendState(saved);
+    await pollState([id], { manual: true }).catch(() => {});
+    return { imported: 1, duplicate: false, name: account.name, display: local.display, state: migrateState(store.loadState()) };
   });
   // 从 cc-switch 导入：扫描结果不含 API key / OAuth token，应用时主进程重新提取并写凭据
   ipcMain.handle('import:scan-ccswitch', () => {
@@ -3469,7 +3578,8 @@ function registerIpc() {
     const existingKeys = new Set();
     const existingFingerprints = new Set();
     for (const account of state.accounts || []) {
-      const credential = store.getCredential(account.id);
+      const secrets = store.getSecrets(account.id);
+      const credential = secrets.credential || secrets.variables?.apiKey || '';
       if (credential) existingKeys.add(credential);
       if (account.cliFingerprint) existingFingerprints.add(account.cliFingerprint);
     }
@@ -3493,7 +3603,8 @@ function registerIpc() {
     const usedKeys = new Set();
     const usedFingerprints = new Set();
     for (const account of state.accounts || []) {
-      const credential = store.getCredential(account.id);
+      const secrets = store.getSecrets(account.id);
+      const credential = secrets.credential || secrets.variables?.apiKey || '';
       if (credential) usedKeys.add(credential);
       if (account.cliFingerprint) usedFingerprints.add(account.cliFingerprint);
     }
@@ -3532,7 +3643,17 @@ function registerIpc() {
       // Kimi API Key 账号：usages 接口只有 5 小时 / 7 天窗口，不给月订阅留空窗口
       const isKimiKey = candidate.providerId === 'kimi-subscription';
       if (isKimiKey) kimiApiKeyImported += 1;
-      const windows = isKimiKey ? ['five_hour', 'weekly'] : (provider.requestConfig?.windows?.length ? provider.requestConfig.windows : ['five_hour', 'weekly', 'monthly', 'balance']);
+      let endpointOverride = null;
+      let extraMeta = {};
+      let windows = isKimiKey ? ['five_hour', 'weekly'] : (provider.requestConfig?.windows?.length ? provider.requestConfig.windows : ['five_hour', 'weekly', 'monthly', 'balance']);
+      if (candidate.providerId === 'mimo') {
+        let resolved;
+        try { resolved = resolveMimoApiRequest(candidate.baseUrl, candidate.apiKey); }
+        catch { resolved = resolveMimoApiRequest('', candidate.apiKey); }
+        endpointOverride = resolved.origin;
+        extraMeta = { mimoAuthSource: 'api-key' };
+        windows = resolved.mode === 'balance' ? ['balance_cny', 'balance_usd'] : ['monthly', 'yearly'];
+      }
       store.saveCredential(id, candidate.apiKey);
       importedIds.push(id);
       nextAccounts.push({
@@ -3541,6 +3662,8 @@ function registerIpc() {
         name: candidate.name,
         identity: '',
         tags: [],
+        ...(endpointOverride ? { endpoint: endpointOverride } : {}),
+        ...extraMeta,
         windowKeys: windows,
         windows: [],
         status: 'active',

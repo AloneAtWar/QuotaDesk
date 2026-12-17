@@ -86,6 +86,8 @@ contextBridge.exposeInMainWorld('quotaDesk', {
   startMimoLogin: (flowId) => ipcRenderer.invoke('mimo:login-start', flowId),
   cancelMimoLogin: (flowId, code) => ipcRenderer.invoke('mimo:login-cancel', { flowId, code }),
   importMimoLogin: (code, options) => ipcRenderer.invoke('mimo:login-import', code, options),
+  readLocalMimoAuth: () => ipcRenderer.invoke('mimo:read-local'),
+  importLocalMimoAuth: (options) => ipcRenderer.invoke('mimo:import-local', options),
   startCopilotDeviceLogin: () => ipcRenderer.invoke('copilot:device-start'),
   pollCopilotDeviceLogin: (key) => ipcRenderer.invoke('copilot:device-poll', key),
   importCopilotDeviceLogin: (key, options) => ipcRenderer.invoke('copilot:device-import', key, options),

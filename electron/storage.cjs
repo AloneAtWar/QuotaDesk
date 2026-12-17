@@ -303,6 +303,18 @@ class DesktopStore {
     return true;
   }
 
+  clearCredentialValue(accountId) {
+    if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows credential encryption is unavailable');
+    const credentials = this.loadCredentials();
+    if (!credentials[accountId]) return true;
+    const existing = this.getSecrets(accountId);
+    if (!existing.credential) return true;
+    const payload = JSON.stringify({ version: 2, credential: '', variables: existing.variables || {} });
+    credentials[accountId] = safeStorage.encryptString(payload).toString('base64');
+    writeJsonDurable(this.credentialsPath, credentials);
+    return true;
+  }
+
   getCredential(accountId) { return this.getSecrets(accountId).credential; }
 
   deleteCredential(accountId) {

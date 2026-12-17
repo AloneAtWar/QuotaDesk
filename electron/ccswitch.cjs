@@ -75,6 +75,7 @@ const BUILTIN_HOST_ALIASES = {
   wlb: ['wlbclub.com'],
   minimax: ['minimaxi.com', 'minimax.io'],
   'kimi-subscription': ['api.kimi.com', 'kimi.com'],
+  mimo: ['xiaomimimo.com', 'mimo.mi.com'],
 };
 
 // 厂商匹配：先按当前厂商列表（含自定义厂商）的接口域名匹配，再叠加内置别名；
@@ -153,6 +154,7 @@ const scanCcswitch = (providers) => {
       key: String(row.id),
       name: row.name || providerId,
       providerId,
+      baseUrl: credential.baseUrl || '',
       keyTail: credential.apiKey.length > 10 ? `${credential.apiKey.slice(0, 4)}…${credential.apiKey.slice(-4)}` : '****',
       duplicateInBatch,
       apiKey: credential.apiKey,

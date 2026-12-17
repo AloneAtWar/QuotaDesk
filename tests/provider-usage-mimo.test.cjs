@@ -6,17 +6,26 @@
 // balance（钱包余额）。percent 是 0–1 比例而非百分比（token-monitor #292）。
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {
   fetchMimoSnapshot,
+  fetchMimoApiSnapshot,
   fetchMimoUsage,
   probeMimoSession,
+  normalizeMimoApiKey,
+  normalizeMimoOrigin,
+  resolveMimoApiRequest,
   isAllowedMimoLoginUrl,
   isMimoCookieDomain,
   mimoCookieHeader,
   ProviderUsageError,
   __test,
 } = require('../electron/provider-usage.cjs');
-const { __mimo } = require('../electron/poller.cjs');
+const { __mimo, queryAccount } = require('../electron/poller.cjs');
+const { builtinConfigs } = require('../electron/builtin-configs.cjs');
+const { readMimocodeLocalAuth } = require('../electron/cli-auth.cjs');
 
 const jsonResponse = (payload, { status = 200, url = 'https://mimo.mi.com/platform/api/v1/x' } = {}) => ({
   ok: status >= 200 && status < 300,
@@ -339,4 +348,185 @@ test('readMimoAuthCookies tolerates malformed snapshots', () => {
   assert.equal(__mimo.readMimoAuthCookies({}).length, 0);
   assert.equal(__mimo.readMimoAuthCookies({ providerUsageAuth: 'not json' }).length, 0);
   assert.equal(__mimo.readMimoAuthCookies({ providerUsageAuth: JSON.stringify({ cookies: [{ name: 'a', value: 'b', domain: '.platform.xiaomimimo.com' }] }) }).length, 1);
+});
+
+// ── 免登录 API Key 模式（开放平台 token_plan & balance） ─────────────────────
+
+test('resolveMimoApiRequest routes regional Token Plan and Pay-as-you-go hosts and rejects untrusted hosts', () => {
+  assert.equal(normalizeMimoApiKey(' Bearer tp-abc123 '), 'tp-abc123');
+  assert.equal(normalizeMimoApiKey('bad key with space'), '');
+
+  const cn = resolveMimoApiRequest('https://token-plan-cn.xiaomimimo.com/v1', 'tp-test');
+  assert.equal(cn.mode, 'token_plan');
+  assert.equal(cn.url, 'https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan');
+
+  const sgp = resolveMimoApiRequest('https://token-plan-sgp.xiaomimimo.com/anthropic', 'tp-test');
+  assert.equal(sgp.mode, 'token_plan');
+  assert.equal(sgp.url, 'https://token-plan-sgp.xiaomimimo.com/v1/platform/token_plan');
+
+  const ams = resolveMimoApiRequest('https://token-plan-ams.xiaomimimo.com', 'ttp-team');
+  assert.equal(ams.mode, 'token_plan');
+  assert.equal(ams.url, 'https://token-plan-ams.xiaomimimo.com/v1/platform/token_plan');
+
+  const payg = resolveMimoApiRequest('https://api.xiaomimimo.com/v1', 'sk-test');
+  assert.equal(payg.mode, 'balance');
+  assert.equal(payg.url, 'https://api.xiaomimimo.com/v1/platform/balance');
+
+  // 旧控制台地址或空地址时按 Key 前缀回落
+  assert.equal(resolveMimoApiRequest('https://mimo.mi.com/platform', 'sk-only').url, 'https://api.xiaomimimo.com/v1/platform/balance');
+  assert.equal(resolveMimoApiRequest('', 'tp-only').url, 'https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan');
+  assert.equal(normalizeMimoOrigin('https://platform.xiaomimimo.com', 'sk-x'), 'https://api.xiaomimimo.com');
+
+  assert.throws(
+    () => resolveMimoApiRequest('https://evil.example.com/v1', 'tp-test'),
+    (error) => error instanceof ProviderUsageError && error.code === 'INVALID_ARGUMENT',
+  );
+  assert.throws(
+    () => resolveMimoApiRequest('http://token-plan-cn.xiaomimimo.com', 'tp-test'),
+    (error) => error instanceof ProviderUsageError && error.code === 'INVALID_ARGUMENT',
+  );
+});
+
+test('fetchMimoApiSnapshot parses Token Plan credits and Pay-as-you-go balance without cookies', async () => {
+  const requests = [];
+  const fetcher = async (url, init) => {
+    requests.push({ url, auth: init.headers.Authorization });
+    if (url.endsWith('/v1/platform/token_plan')) {
+      return jsonResponse({
+        object: 'token_plan',
+        plan_code: 'pro',
+        period: { start_at: '2026-09-21 23:59:59', end_at: '2027-09-21 23:59:59' },
+        quota: { total_credits: 38000000000, used_credits: 1500000000, remaining_credits: 36500000000 },
+      });
+    }
+    if (url.endsWith('/v1/platform/balance')) {
+      return jsonResponse({
+        object: 'balance',
+        is_available: true,
+        balance_infos: [{ currency: 'CNY', cash_balance: '100.50', gift_balance: '20.00', total_available: '500.50' }],
+      });
+    }
+    throw new Error(`unexpected url ${url}`);
+  };
+
+  const planSnap = await fetchMimoApiSnapshot(fetcher, { apiKey: 'tp-abc', endpoint: 'https://token-plan-sgp.xiaomimimo.com/v1', timeoutMs: 1000 });
+  assert.equal(planSnap.kind, 'token_plan');
+  assert.equal(planSnap.detail.label, 'pro');
+  assert.equal(planSnap.plan.limit, 38000000000);
+  assert.equal(planSnap.plan.used, 1500000000);
+  assert.equal(planSnap.detail.periodStartAt, '2026-09-21T23:59:59.000Z');
+  assert.equal(planSnap.detail.resetsAt, '2027-09-21T23:59:59.000Z');
+
+  const balSnap = await fetchMimoApiSnapshot(fetcher, { apiKey: 'sk-abc', endpoint: 'https://api.xiaomimimo.com/v1', timeoutMs: 1000 });
+  assert.equal(balSnap.kind, 'balance');
+  assert.equal(balSnap.isAvailable, true);
+  assert.deepEqual(balSnap.balances.map((item) => ({ currency: item.currency, balance: item.balance })), [{ currency: 'CNY', balance: 500.5 }]);
+
+  assert.deepEqual(requests, [
+    { url: 'https://token-plan-sgp.xiaomimimo.com/v1/platform/token_plan', auth: 'Bearer tp-abc' },
+    { url: 'https://api.xiaomimimo.com/v1/platform/balance', auth: 'Bearer sk-abc' },
+  ]);
+});
+
+test('mimoApiTokenPlanSnapshot and mimoApiBalanceSnapshot treat unreadable or empty replies as errors', () => {
+  for (const bad of [{}, { quota: { used_credits: 5 } }, { quota: { total_credits: 0, used_credits: 0 } }, { quota: { total_credits: '10', used_credits: null } }]) {
+    assert.throws(() => __test.mimoApiTokenPlanSnapshot(bad), (error) => error instanceof ProviderUsageError);
+  }
+  for (const bad of [{}, { balance_infos: [] }, { balance_infos: [{ currency: 'CNY', total_available: null }] }, { balance_infos: [{ currency: 'CNY', total_available: 'n/a' }] }]) {
+    assert.throws(() => __test.mimoApiBalanceSnapshot(bad), (error) => error instanceof ProviderUsageError);
+  }
+});
+
+test('queryAccount queries MiMo Token Plan & Pay-as-you-go via API Key without browser login', async () => {
+  const mimoProvider = { id: 'mimo', name: 'Xiaomi MiMo', adapter: 'mimo', requestConfig: builtinConfigs.mimo };
+  const fetcher = async (url, init) => {
+    assert.match(init.headers.Authorization, /^Bearer /);
+    if (url === 'https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan') {
+      return jsonResponse({
+        object: 'token_plan',
+        plan_code: 'lite',
+        period: { start_at: '2026-12-01 00:00:00', end_at: '2026-12-31 23:59:59' },
+        quota: { total_credits: 4100000000, used_credits: 100000000, remaining_credits: 4000000000 },
+      });
+    }
+    if (url === 'https://api.xiaomimimo.com/v1/platform/balance') {
+      return jsonResponse({
+        object: 'balance',
+        is_available: true,
+        balance_infos: [{ currency: 'CNY', total_available: '120.50' }],
+      });
+    }
+    throw new Error(`unexpected url ${url}`);
+  };
+
+  const planWindows = await queryAccount(
+    { id: 'mimo-tp', endpoint: 'https://token-plan-cn.xiaomimimo.com', windowKeys: ['monthly', 'yearly'] },
+    mimoProvider,
+    'tp-cn-secret',
+    fetcher,
+  );
+  assert.equal(planWindows.length, 1);
+  assert.equal(planWindows[0].key, 'monthly');
+  assert.equal(planWindows[0].amount, 40);
+  assert.equal(planWindows[0].limitAmount, 41);
+  assert.equal(planWindows[0].resetAt, '2026-12-31T23:59:59.000Z');
+
+  const balanceWindows = await queryAccount(
+    { id: 'mimo-payg', endpoint: 'https://api.xiaomimimo.com', windowKeys: ['balance_cny', 'balance_usd'] },
+    mimoProvider,
+    'sk-payg-secret',
+    fetcher,
+  );
+  assert.equal(balanceWindows.length, 1);
+  assert.equal(balanceWindows[0].key, 'balance_cny');
+  assert.equal(balanceWindows[0].unit, 'CNY');
+  assert.equal(balanceWindows[0].amount, 120.5);
+
+  const unauthorized = async () => jsonResponse({ error: { message: 'invalid api key' } }, { status: 401 });
+  await assert.rejects(
+    () => queryAccount({ id: 'mimo-bad', endpoint: 'https://token-plan-cn.xiaomimimo.com' }, mimoProvider, 'tp-bad', unauthorized),
+    (error) => error.authStatus === 'reauth_required' && /API Key/.test(error.message),
+  );
+
+  // 同时存在 API Key 与旧 Cookie 快照时优先走免登录 API Key，不走浏览器内部接口
+  const dualWindows = await queryAccount(
+    { id: 'mimo-dual', endpoint: 'https://token-plan-cn.xiaomimimo.com', windowKeys: ['monthly', 'yearly'] },
+    mimoProvider,
+    'tp-dual-secret',
+    fetcher,
+    { providerUsageAuth: JSON.stringify({ cookies: [{ name: 'mimo-mi-st_serviceToken', value: 'old', domain: '.mimo.mi.com' }] }) },
+  );
+  assert.equal(dualWindows[0].key, 'monthly');
+  assert.equal(dualWindows[0].amount, 40);
+});
+
+test('readMimocodeLocalAuth reads ~/.local/share/mimocode/auth.json and ignores untrusted bases', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qd-mimo-auth-'));
+  const prevEnv = process.env.MIMOCODE_DATA_DIR;
+  try {
+    fs.writeFileSync(path.join(tempDir, 'auth.json'), JSON.stringify({
+      xiaomi: {
+        type: 'api',
+        key: 'tp-local-1234567890abcdef',
+        metadata: { uid: '1177756201', base_url: 'https://token-plan-cn.xiaomimimo.com/v1' },
+      },
+    }), 'utf8');
+    process.env.MIMOCODE_DATA_DIR = tempDir;
+    const found = readMimocodeLocalAuth();
+    assert.equal(found.apiKey, 'tp-local-1234567890abcdef');
+    assert.equal(found.endpoint, 'https://token-plan-cn.xiaomimimo.com');
+    assert.equal(found.mode, 'token_plan');
+    assert.equal(found.uid, '1177756201');
+    assert.match(found.keyTail, /^tp-loc…cdef$/);
+
+    // 非官方域名不得误识别
+    fs.writeFileSync(path.join(tempDir, 'auth.json'), JSON.stringify({
+      xiaomi: { type: 'api', key: 'sk-other', metadata: { base_url: 'https://api.openai.com/v1' } },
+    }), 'utf8');
+    assert.equal(readMimocodeLocalAuth({ roots: [{ rootPath: tempDir }] }), null);
+  } finally {
+    if (prevEnv === undefined) delete process.env.MIMOCODE_DATA_DIR;
+    else process.env.MIMOCODE_DATA_DIR = prevEnv;
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });
