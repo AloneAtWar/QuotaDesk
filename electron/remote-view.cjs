@@ -299,7 +299,7 @@ function handleCliUsage({ pathname, url, request, response, cliUsage }) {
   return json(response, 404, { error: 'not_found' });
 }
 
-function createRemoteViewServer({ store, distDir, authorizeToken, pairDevice, pairLocalPreview, pairConfirmedDevice, discoveryInfo, getHistory, getCycles, getUsage, queryUsage, refreshAccounts, appVersion, cliUsage, port = REMOTE_PORT, allowedHosts = [] }) {
+function createRemoteViewServer({ store, distDir, authorizeToken, pairDevice, pairLocalPreview, pairConfirmedDevice, discoveryInfo, getHistory, getCycles, getUsage, queryUsage, refreshAccounts, appVersion, cliUsage, port = REMOTE_PORT, allowedHosts = [], log = () => {}, readFile = (filePath) => fs.promises.readFile(filePath) }) {
   let refreshInFlight = null;
   const hostAllowlist = new Set([...LOOPBACK_HOSTS, ...[].concat(allowedHosts)].map(normalizeHost));
   const pairingSessions = new Map();
@@ -455,9 +455,25 @@ function createRemoteViewServer({ store, distDir, authorizeToken, pairDevice, pa
     }
     const filePath = path.join(distDir, resource.slice(1));
     if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return json(response, 404, { error: 'not_found' });
-    response.writeHead(200, { 'Content-Type': CONTENT_TYPES[path.extname(filePath)] || 'application/octet-stream' });
-    if (request.method === 'HEAD') return response.end();
-    fs.createReadStream(filePath).pipe(response);
+    const contentType = CONTENT_TYPES[path.extname(filePath)] || 'application/octet-stream';
+    if (request.method === 'HEAD') {
+      response.writeHead(200, { 'Content-Type': contentType });
+      return response.end();
+    }
+    // 打包后 dist 在 app.asar 里：createReadStream 读包内文件时 Electron 会先把它复制到系统临时目录，
+    // 并按进程缓存副本路径，副本被系统清理（存储感知、清理工具）后长驻进程的后续读取全部 ENOENT；
+    // 且流上的错误无人接住，请求会一直吊着（手机端表现为页面永远加载不出）。
+    // readFile 直接读包、不落临时文件；远程页资源都是小文件，读完整体下发
+    readFile(filePath).then((content) => {
+      if (response.destroyed) return;
+      // 长度必须随 writeHead 给出：缺省时 Node 当场改成分块传输
+      response.writeHead(200, { 'Content-Type': contentType, 'Content-Length': content.length });
+      response.end(content);
+    }, (error) => {
+      log(`remote: 静态文件读取失败 ${resource}：${error?.message || error}`);
+      if (response.destroyed) return;
+      json(response, 500, { error: 'file_read_failed' });
+    });
   });
   // 挂到 server 对象上：主进程 IPC（电脑版界面输码确认）与状态轮询直接调用，不改变 resolve 结构
   server.confirmPairingCode = confirmPairingCode;

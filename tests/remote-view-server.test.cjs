@@ -52,6 +52,18 @@ const requestJson = (port, pathname, { method = 'GET', body, token, host } = {})
   request.end();
 });
 
+// 静态文件不是 JSON：单独取状态码、响应头与原文；限时 2 秒，服务端若把请求吊住会直接失败
+const requestText = (port, pathname, { method = 'GET' } = {}) => new Promise((resolve, reject) => {
+  const request = http.request({ host: '127.0.0.1', port, path: pathname, method, timeout: 2000 }, (response) => {
+    const chunks = [];
+    response.on('data', (chunk) => chunks.push(chunk));
+    response.on('end', () => resolve({ status: response.statusCode, headers: response.headers, text: Buffer.concat(chunks).toString('utf8') }));
+  });
+  request.on('timeout', () => request.destroy(new Error(`请求超时：服务端没有响应 ${pathname}`)));
+  request.on('error', reject);
+  request.end();
+});
+
 async function bootServer(options = {}) {
   const store = new DesktopStore();
   store.saveRemoteAccess({ enabled: true, pairingKey: PAIRING_KEY, devices: [], port: 43187 });
@@ -67,7 +79,7 @@ async function bootServer(options = {}) {
   });
   const port = server.address().port;
   const call = (pathname, options) => requestJson(port, pathname, options);
-  return { store, call, close: () => new Promise((resolve) => server.close(resolve)) };
+  return { store, call, port, close: () => new Promise((resolve) => server.close(resolve)) };
 }
 
 test('手机刷新：认证后轮询账号并返回脱敏快照，保留设置只读限制', async () => {
@@ -209,6 +221,55 @@ test('旧版本遗留的本机预览设备记录，读入时被清出配对设�
     assert.deepEqual(session.store.listRemoteDevices().map((device) => device.id), ['phone-1']);
     const reloaded = session.store.loadRemoteAccess();
     assert.deepEqual(reloaded.devices.map((device) => device.id), ['phone-1']);
+  } finally {
+    await session.close();
+  }
+});
+
+test('静态文件：整文件读入后下发并带 Content-Length，HEAD 只回头部', async () => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-desk-remote-dist-'));
+  const pageHtml = '<!doctype html><title>远程查看</title>';
+  fs.writeFileSync(path.join(distDir, 'remote.html'), pageHtml);
+  fs.mkdirSync(path.join(distDir, 'assets'));
+  fs.writeFileSync(path.join(distDir, 'assets', 'remote-test.js'), 'console.log("远程");');
+  const session = await bootServer({ distDir });
+  try {
+    for (const pathname of ['/remote.html', '/']) {
+      const page = await requestText(session.port, pathname);
+      assert.equal(page.status, 200);
+      assert.equal(page.headers['content-type'], 'text/html; charset=utf-8');
+      assert.equal(page.text, pageHtml);
+      assert.equal(page.headers['content-length'], String(Buffer.byteLength(pageHtml)));
+    }
+    const script = await requestText(session.port, '/assets/remote-test.js');
+    assert.equal(script.status, 200);
+    assert.equal(script.headers['content-type'], 'text/javascript; charset=utf-8');
+    assert.equal(script.text, 'console.log("远程");');
+    const head = await requestText(session.port, '/remote.html', { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.text, '');
+    assert.equal((await requestText(session.port, '/assets/missing.js')).status, 404);
+  } finally {
+    await session.close();
+  }
+});
+
+test('静态文件：读取失败返回 500 并写日志，不再把请求吊住', async () => {
+  const distDir = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-desk-remote-dist-'));
+  fs.writeFileSync(path.join(distDir, 'remote.html'), '<!doctype html>');
+  const logs = [];
+  const session = await bootServer({
+    distDir,
+    log: (line) => logs.push(line),
+    // 模拟包内文件的临时副本被系统清理后的 ENOENT：stat 仍通过，读取才失败
+    readFile: async () => { throw Object.assign(new Error("ENOENT: no such file or directory, open 'lost.tmp.html'"), { code: 'ENOENT' }); },
+  });
+  try {
+    const failed = await requestText(session.port, '/remote.html');
+    assert.equal(failed.status, 500);
+    assert.deepEqual(JSON.parse(failed.text), { error: 'file_read_failed' });
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /静态文件读取失败 \/remote\.html.*lost\.tmp\.html/);
   } finally {
     await session.close();
   }

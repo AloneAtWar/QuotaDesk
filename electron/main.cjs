@@ -316,6 +316,7 @@ async function startRemoteView() {
       refreshAccounts: () => pollState(),
       appVersion: app.getVersion(),
       cliUsage,
+      log: startupLog,
     });
     remoteViewError = '';
   } catch (error) {
