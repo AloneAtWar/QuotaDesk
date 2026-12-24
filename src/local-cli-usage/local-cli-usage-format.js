@@ -77,6 +77,16 @@ export const localHeatmapLevel = (value, max) => {
 
 export const localHeatmapMax = (days) => (days || []).reduce((max, day) => Math.max(max, Number(day?.totalTokens) || 0), 0);
 
+export const modelNameTooltip = ({ displayName, rawModels = [], rawModelTokens = {} }) => {
+  if (!rawModels.some((name) => name && name !== displayName)) return displayName;
+  const lines = [...rawModels]
+    .sort((a, b) => (rawModelTokens[b] ?? 0) - (rawModelTokens[a] ?? 0))
+    .map((name) => Number.isFinite(rawModelTokens[name])
+      ? `${name} · ${formatLocalTokensExact(rawModelTokens[name])} Token`
+      : name);
+  return [displayName, '原始名称', ...lines].join('\n');
+};
+
 // renderer 派生:是否允许合并(只有全部渠道才有意义)
 export const canMergeModelsFor = (selectedAgent) => selectedAgent === 'all';
 

@@ -32,7 +32,11 @@ const canonicalModelKey = (model) => {
 
 const UNKNOWN_MODEL_KEY = '';
 
-const modelKeyForGrouping = (canonicalKey) => (canonicalKey && canonicalKey !== UNKNOWN_MODEL_KEY ? canonicalKey : UNKNOWN_MODEL_KEY);
+// 只在本机用量展示与临时筛选时忽略命名空间。持久化和厂商自定义规则保留原有语义。
+const modelKeyForGrouping = (key) => {
+  if (!key) return UNKNOWN_MODEL_KEY;
+  return key.slice(key.lastIndexOf('/') + 1).trim() || key;
+};
 
 const modelDisplayName = (model) => {
   let value = typeof model === 'string' ? model : '';
@@ -89,7 +93,7 @@ const normalizeExcludedModels = (excluded) => {
     }
     const key = canonicalModelKey(trimmed);
     if (!key) throw new TypeError('排除模型名无效');
-    unique.add(key);
+    unique.add(modelKeyForGrouping(key));
   }
   return unique.size ? [...unique] : null;
 };
@@ -113,7 +117,7 @@ const createModelRuleMatcher = (rules, excludedModels = null) => {
     if (matchers !== null && !(key && matchers.some((matches) => matches(key)))) return false;
     if (!excludedSet) return true;
     if (!key) return !excludeUnknown;
-    return !excludedSet.has(key);
+    return !excludedSet.has(modelKeyForGrouping(key));
   };
 };
 

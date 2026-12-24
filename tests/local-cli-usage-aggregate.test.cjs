@@ -42,6 +42,39 @@ const seedBase = (store) => {
 
 const totalOf = (report) => report.models.reduce((sum, row) => sum + row.totalTokens, 0);
 
+test('同名模型仅在本机统计和筛选时合并，原始名称及精确规则仍能区分来源', (t) => {
+  const { store } = createStore();
+  t.after(() => store.close());
+  const name = 'gpt-6.3-astra';
+  const names = [name, 'wlbclub/' + name, 'gateway/codex/' + name];
+  store.upsertEvents(names.map((model) => event({ agent: 'codex', at: now, model })));
+  store.upsertEvents([event({ agent: 'codex', at: now, model: names[1], eventKey: 'repeat', inputTokens: 1100 })]);
+  const query = { agent: 'codex', timezone: 'UTC', endDate: new Date(now).toISOString().slice(0, 10),
+    days: 7, modelRules: [{ mode: 'regex', value: '(?:^|/)gpt-' }] };
+  for (const scope of [{ kind: 'day', date: query.endDate }, { kind: 'range', days: 7 }]) {
+    const { models } = store.models({ ...query, scope });
+    assert.equal(models.length, 1);
+    assert.equal(models[0].modelKey, name);
+    assert.equal(models[0].displayName, name);
+    assert.deepEqual(new Set(models[0].rawModels), new Set(names));
+    assert.deepEqual(models[0].rawModelTokens, { [name]: 200, [names[1]]: 1400, [names[2]]: 200 });
+    assert.equal(models[0].sessions, 1);
+    assert.equal(models[0].requests, 4);
+    assert.equal(models[0].totalTokens, 1800);
+  }
+  const summary = store.summary(query);
+  assert.deepEqual(summary.availableModels, [{ key: name, displayName: name }]);
+  assert.deepEqual(summary.matchedModels, summary.availableModels);
+  const hidden = store.summary({ ...query, excludedModels: [name] });
+  assert.equal(hidden.summary.totalTokens, 0);
+  assert.deepEqual(hidden.availableModels, summary.availableModels);
+  assert.deepEqual(hidden.matchedModels, []);
+  for (const value of names) {
+    const exact = store.summary({ ...query, modelRules: [{ mode: 'exact', value }] });
+    assert.equal(exact.summary.totalTokens, value === names[1] ? 1400 : 200);
+  }
+});
+
 test('聚合总数 = 各渠道同区间之和;total >= classified,差额进 extra', () => {
   const { store } = createStore();
   seedBase(store);

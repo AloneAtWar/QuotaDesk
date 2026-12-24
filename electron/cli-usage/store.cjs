@@ -387,12 +387,12 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
     const seen = new Map();
     for (const row of iterator) {
       if (!matchesModel(row.canonical_model_key, row.model)) continue;
-      const canonical = canonicalModelKey(row.canonical_model_key || row.model);
+      const canonical = modelKeyForGrouping(row.canonical_model_key || canonicalModelKey(row.model));
       const key = canonical || UNKNOWN_MODEL_FILTER_KEY;
       if (seen.has(key)) continue;
       seen.set(key, {
         key,
-        displayName: canonical ? modelDisplayName(row.model || row.canonical_model_key) : '未知模型',
+        displayName: canonical ? modelKeyForGrouping(modelDisplayName(row.model || row.canonical_model_key)) : '未知模型',
       });
     }
     return [...seen.values()].sort((left, right) => {
@@ -400,27 +400,6 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
       if (right.key === UNKNOWN_MODEL_FILTER_KEY) return -1;
       return left.displayName.localeCompare(right.displayName, 'zh-Hans-CN');
     });
-  }
-
-  matchingModels(agentFilter, modelRules, sourceId = null, excludedModels = null) {
-    if (modelRules === null || modelRules === undefined) return [];
-    const { table, params } = this.archiveTable(sourceId);
-    const matchesModel = createModelRuleMatcher(modelRules, excludedModels);
-    const filterByAgent = agentFilter && agentFilter !== 'all';
-    const iterator = filterByAgent
-      ? this.db.prepare(`SELECT canonical_model_key, MIN(model) AS model FROM ${table} WHERE agent = ? GROUP BY canonical_model_key`).iterate(...params, agentFilter)
-      : this.db.prepare(`SELECT canonical_model_key, MIN(model) AS model FROM ${table} GROUP BY canonical_model_key`).iterate(...params);
-    const models = [];
-    for (const row of iterator) {
-      if (!matchesModel(row.canonical_model_key, row.model)) continue;
-      models.push({
-        key: row.canonical_model_key || canonicalModelKey(row.model),
-        displayName: modelDisplayName(row.model || row.canonical_model_key),
-      });
-    }
-    return models
-      .filter((model) => model.key)
-      .sort((left, right) => left.displayName.localeCompare(right.displayName, 'zh-Hans-CN'));
   }
 
   matchingRecordsByAgent(modelRules, sourceId = null) {
@@ -509,13 +488,15 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
     const totalsToMs = startDate ? queryToMs : null;
     const allHistoryTokens = this.totalTokensAll(agent, modelRules, sourceId, totalsFromMs, totalsToMs, excludedModels);
     const earliest = this.earliestEventMs(agent, modelRules, sourceId, totalsFromMs, totalsToMs, excludedModels);
+    const availableModels = this.availableModels(agent, modelRules, sourceId);
+    const isVisible = createModelRuleMatcher(null, excludedModels);
 
     return {
       range: { start: boundaries[0].date, end: boundaries[boundaries.length - 1].date, timezone },
       filter: { agent, timezone, endDate, startDate, fromMs: Number.isSafeInteger(fromMs) ? fromMs : null, toMs: Number.isSafeInteger(toMs) ? toMs : null, modelRules, excludedModels, sourceId: sourceId || null },
       archiveScope: { importedSources: Number(this.db.prepare('SELECT COUNT(*) AS count FROM usage_archive_sources WHERE enabled = 1').get().count) },
-      matchedModels: this.matchingModels(agent, modelRules, sourceId, excludedModels),
-      availableModels: this.availableModels(agent, modelRules, sourceId),
+      matchedModels: modelRules == null ? [] : availableModels.filter(({ key }) => isVisible(key)),
+      availableModels,
       recordsByAgent: this.matchingRecordsByAgent(modelRules, sourceId),
       summary: {
         totalTokens: allHistoryTokens,
@@ -598,14 +579,15 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
       if (!group) {
         group = {
           agent: row.agent, canonical,
-          displayName: null, rawModels: new Set(), agents: new Set(), sessions: new Set(),
+          rawModelTokens: new Map(), agents: new Set(), sessions: new Set(),
           inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0,
           extraTokens: 0, reasoningTokens: 0, totalTokens: 0, requests: 0,
         };
         groups.set(groupingKey, group);
       }
       group.agents.add(row.agent);
-      if (row.model) group.rawModels.add(row.model);
+      const tokens = Number(row.total_tokens) || 0;
+      if (row.model) group.rawModelTokens.set(row.model, (group.rawModelTokens.get(row.model) || 0) + tokens);
       group.sessions.add(row.session_key);
       group.inputTokens += Number(row.input_tokens) || 0;
       group.cacheReadTokens += Number(row.cache_read_tokens) || 0;
@@ -613,18 +595,20 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
       group.outputTokens += Number(row.output_tokens) || 0;
       group.extraTokens += Number(row.extra_tokens) || 0;
       group.reasoningTokens += Number(row.reasoning_tokens) || 0;
-      group.totalTokens += Number(row.total_tokens) || 0;
+      group.totalTokens += tokens;
       group.requests += 1;
     }
 
     const allTotal = [...groups.values()].reduce((sum, group) => sum + group.totalTokens, 0);
     const rows = [...groups.values()].map((group) => {
-      const displayModel = [...group.rawModels][0] || null;
+      const rawModels = [...group.rawModelTokens.keys()];
+      const displayModel = rawModels[0] || null;
       return {
         modelKey: group.canonical === '' ? `unknown@${group.agent}` : group.canonical,
-        displayName: group.canonical === '' ? '未知模型' : modelDisplayName(displayModel),
+        displayName: group.canonical === '' ? '未知模型' : modelKeyForGrouping(modelDisplayName(displayModel)),
         agents: [...group.agents].sort((left, right) => AGENT_ORDER.indexOf(left) - AGENT_ORDER.indexOf(right)),
-        rawModels: [...group.rawModels],
+        rawModels,
+        rawModelTokens: Object.fromEntries(group.rawModelTokens),
         totalTokens: group.totalTokens,
         inputTokens: group.inputTokens,
         cacheReadTokens: group.cacheReadTokens,

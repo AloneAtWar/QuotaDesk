@@ -1379,13 +1379,12 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
 .local-cli-model-filter-item { width: 100%; display: flex; align-items: center; gap: 7px; padding: 5px 7px; border: 0; border-radius: 6px; color: var(--ink); background: transparent; font-size: 10.5px; text-align: left; cursor: pointer; }
 .local-cli-model-filter-item:hover { background: var(--surface-3); }
 .local-cli-model-filter-item.excluded { color: var(--faint); }
-.local-cli-model-filter-item.excluded .local-cli-model-filter-name { text-decoration: line-through; }
 .local-cli-model-filter-check { flex: 0 0 auto; width: 15px; height: 15px; display: grid; place-items: center; border-radius: 4px; color: var(--green-deep); background: var(--green-bg); }
-.local-cli-model-filter-item.excluded .local-cli-model-filter-check { color: var(--coral-deep); background: var(--coral-bg); }
+.local-cli-model-filter-item.excluded .local-cli-model-filter-check { border: 1px solid var(--line-strong); background: var(--control); }
+.local-cli-model-filter-actions { display: flex; gap: 4px; white-space: nowrap; }
+.local-cli-model-filter-foot [role="alert"] { color: var(--coral-deep); }
+.local-cli-model-filter-foot .primary-button { padding: 4px 12px; font-size: inherit; border-radius: 6px; }
 .local-cli-model-filter-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.local-cli-model-filter-item > small { flex: 0 0 auto; font-size: 9px; color: var(--faint); opacity: .7; }
-.local-cli-model-filter-item:hover > small { opacity: 1; color: var(--coral-deep); }
-.local-cli-model-filter-item.excluded:hover > small { color: var(--green-deep); }
 .local-cli-model-filter-foot { padding: 6px 10px; border-top: 1px solid var(--line-inner); color: var(--faint); font-size: 9.5px; display: flex; align-items: center; justify-content: space-between; }
 
 /* 渠道单选下拉:固定宽度按钮 + portal 菜单 */
@@ -1937,7 +1936,6 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
   .local-cli-model-filter-head small { font-size: 10px; }
   .local-cli-model-filter-reset { padding: 4px 8px; font-size: 10.5px; }
   .local-cli-model-filter-item { padding: 6px 8px; font-size: 11.5px; }
-  .local-cli-model-filter-item > small { font-size: 10px; }
   .local-cli-model-filter-foot { padding: 7px 11px; font-size: 10.5px; }
 }
 
@@ -1963,7 +1961,6 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
   .local-cli-model-filter-list { max-height: 260px; }
   .local-cli-model-filter-item { padding: 7px 9px; font-size: 12.5px; }
   .local-cli-model-filter-check { width: 17px; height: 17px; }
-  .local-cli-model-filter-item > small { font-size: 10.5px; }
   .local-cli-model-filter-foot { padding: 8px 11px; font-size: 11px; }
 }
 
@@ -1989,7 +1986,6 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
   .local-cli-model-filter-list { max-height: 300px; }
   .local-cli-model-filter-item { padding: 8px 10px; font-size: 13.5px; }
   .local-cli-model-filter-check { width: 18px; height: 18px; }
-  .local-cli-model-filter-item > small { font-size: 11.5px; }
   .local-cli-model-filter-foot { padding: 8px 12px; font-size: 12px; }
 }
 

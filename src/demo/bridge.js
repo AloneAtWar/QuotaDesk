@@ -17,11 +17,12 @@ const streaks = (values) => {
 const matchesRules = (row, rules) => rules == null || rules.some((rule) => rule.mode === 'exact'
   ? [row.canonical, row.model].some((name) => name?.toLowerCase() === rule.value.toLowerCase())
   : rule.mode === 'regex' && new RegExp(rule.value, 'i').test(row.canonical || row.model));
+const modelLeaf = (name) => name?.split('/').at(-1)?.trim() || name;
 const isExcludedRow = (row, excludedModels) => {
   if (!Array.isArray(excludedModels) || !excludedModels.length) return false;
   const key = (row.canonical || '').toLowerCase() || '__unknown__';
   return excludedModels.some((item) => {
-    const normalized = String(item || '').trim().toLowerCase();
+    const normalized = modelLeaf(String(item || '').trim().toLowerCase());
     return normalized === key || (key === '__unknown__' && normalized.startsWith('unknown@'));
   });
 };
@@ -69,7 +70,8 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
   const rowVisible = (row, query) => (!query.sourceId
     || rowSourceId(row) === query.sourceId)
     && (query.sourceId || !archiveState.imported.some((source) => source.sourceId === rowSourceId(row) && source.enabled === false));
-  const ruleMatchedRows = (query) => data.localUsage.rows.filter((row) => (!query.agent || query.agent === 'all' || query.agent === row.agent) && rowVisible(row, query) && matchesRules(row, query.modelRules));
+  const ruleMatchedRows = (query) => data.localUsage.rows.filter((row) => (!query.agent || query.agent === 'all' || query.agent === row.agent) && rowVisible(row, query) && matchesRules(row, query.modelRules))
+    .map((row) => ({ ...row, canonical: modelLeaf(row.canonical) }));
   const filteredRows = (query) => ruleMatchedRows(query).filter((row) => !isExcludedRow(row, query.excludedModels));
   const sourceScopedSources = (query) => clone(data.localUsage.sources.map((source) => ({
     ...source,
@@ -102,7 +104,7 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
     const cacheBase = totals.inputTokens + totals.cacheReadTokens + totals.cacheWriteTokens;
     const availableModels = [...new Map(rowsByRule.map((row) => {
       const key = row.canonical || '__unknown__';
-      return [key, { key, displayName: row.canonical ? row.model : '未知模型' }];
+      return [key, { key, displayName: row.canonical ? modelLeaf(row.model) : '未知模型' }];
     })).values()].sort((left, right) => {
       if (left.key === '__unknown__') return 1;
       if (right.key === '__unknown__') return -1;
@@ -110,7 +112,7 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
     });
     return {
       range: { start, end, timezone: query.timezone || snapshot.timezone }, filter: clone(query),
-      matchedModels: query.modelRules == null ? [] : [...new Map(rows.map((row) => [row.canonical, { key: row.canonical, displayName: row.model }])).values()],
+      matchedModels: query.modelRules == null ? [] : [...new Map(rows.map((row) => [row.canonical, { key: row.canonical, displayName: modelLeaf(row.model) }])).values()],
       availableModels,
       recordsByAgent: query.modelRules == null ? null : rowsByRule.reduce((counts, row) => ({ ...counts, [row.agent]: (counts[row.agent] || 0) + row.requests }), {}),
       summary: { ...totals, totalTokens: rows.reduce((sum, row) => sum + row.totalTokens, 0), coverageComplete: rows.every((row) => row.date >= start), peakTokens: Math.max(0, ...dayRows.map((row) => row.totalTokens)), currentStreakDays: counts.current, longestStreakDays: counts.longest, sessions: sessions.size, activeDays: dayRows.filter((row) => row.totalTokens > 0).length, cacheReuseRatio: cacheBase > 0 ? totals.cacheReadTokens / cacheBase : null },
@@ -130,13 +132,19 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
     const groups = new Map();
     for (const row of filteredRows(query).filter((row) => (!start || row.date >= start) && row.date <= end)) {
       const key = `${merge ? '' : row.agent}:${row.canonical}`;
-      if (!groups.has(key)) groups.set(key, { modelKey: row.canonical, displayName: row.canonical || row.model, agents: new Set(), rawModels: new Set(), sessions: new Set(), ...emptyTokens() });
+      if (!groups.has(key)) groups.set(key, { modelKey: row.canonical, displayName: modelLeaf(row.model) || row.canonical, agents: new Set(), rawModelTokens: new Map(), sessions: new Set(), ...emptyTokens() });
       const group = groups.get(key);
-      addTokens(group, row); group.agents.add(row.agent); group.rawModels.add(row.model);
+      addTokens(group, row);
+      group.agents.add(row.agent);
+      if (row.model) group.rawModelTokens.set(row.model, (group.rawModelTokens.get(row.model) || 0) + row.totalTokens);
       for (const session of row.sessions) group.sessions.add(session);
     }
     const total = [...groups.values()].reduce((sum, group) => sum + group.totalTokens, 0);
-    const rows = [...groups.values()].map((group) => ({ ...group, agents: [...group.agents].sort(), rawModels: [...group.rawModels], sessions: group.sessions.size, share: total > 0 ? group.totalTokens / total : 0 })).sort((a, b) => b.totalTokens - a.totalTokens || a.modelKey.localeCompare(b.modelKey));
+    const rows = [...groups.values()].map((group) => ({
+      ...group, agents: [...group.agents].sort(), sessions: group.sessions.size,
+      rawModels: [...group.rawModelTokens.keys()], rawModelTokens: Object.fromEntries(group.rawModelTokens),
+      share: total > 0 ? group.totalTokens / total : 0,
+    })).sort((a, b) => b.totalTokens - a.totalTokens || a.modelKey.localeCompare(b.modelKey));
     return { range: { start, end, timezone: query.timezone || snapshot.timezone }, filter: { ...clone(query), effectiveMergeSameModels: merge }, models: rows };
   };
   const officialUsage = (id) => {

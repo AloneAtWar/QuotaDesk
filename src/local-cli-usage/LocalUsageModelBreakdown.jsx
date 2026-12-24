@@ -3,7 +3,7 @@
 // 该渠道不提供缓存字段时显示 —。合并开关只改变分组,不改变每行数值,条宽不按合并归一化。
 import { useMemo } from 'react';
 import { RotateCcw, X } from 'lucide-react';
-import { formatLocalTokensCompact, formatLocalTokensExact, formatLocalPercent, localAgentsLine, toModelFilterKey } from './local-cli-usage-format';
+import { formatLocalTokensCompact, formatLocalTokensExact, formatLocalPercent, localAgentsLine, modelNameTooltip, toModelFilterKey } from './local-cli-usage-format';
 import MergeSameModelsToggle from './MergeSameModelsToggle';
 import RangeSelect from './RangeSelect';
 
@@ -67,8 +67,8 @@ export default function LocalUsageModelBreakdown({ report, loading, error, range
                 const fullAgents = row.agents.map((id) => agentNames[id] || id).join(' + ');
                 const ratio = cacheHitRatio(row);
                 const tip = [
-                  `${row.displayName}`,
-                  `${fullAgents}${row.rawModels.length > 1 ? ` · ${row.rawModels.length} 个原始名称` : ''}`,
+                  modelNameTooltip(row),
+                  fullAgents,
                   `新输入 ${formatLocalTokensExact(row.inputTokens)}`,
                   `缓存读取 ${formatLocalTokensExact(row.cacheReadTokens)}`,
                   `缓存写入 ${formatLocalTokensExact(row.cacheWriteTokens)}`,

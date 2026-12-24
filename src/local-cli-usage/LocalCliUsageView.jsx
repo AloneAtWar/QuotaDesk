@@ -15,7 +15,7 @@ import {
   formatLocalDateTime, localDateStringOf, localTimeZone, canMergeModelsFor, toModelFilterKey,
 } from './local-cli-usage-format';
 
-const RELATED_MODELS_HELP = '仅做模型相关匹配，无法与账号相绑定。';
+const RELATED_MODELS_HELP = '按最后一个 / 后的模型名合并统计。模型匹配无法区分具体账号。';
 
 const VIEWS = [
   { key: 'heatmap', label: '热力图' },
@@ -79,13 +79,6 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
   const excludeModel = useCallback((key) => {
     const normalized = toModelFilterKey(key);
     setExcludedModels((old) => (old.includes(normalized) ? old : [...old, normalized]));
-  }, []);
-
-  const toggleExcludedModel = useCallback((key) => {
-    const normalized = toModelFilterKey(key);
-    setExcludedModels((old) => (old.includes(normalized)
-      ? old.filter((item) => item !== normalized)
-      : [...old, normalized]));
   }, []);
 
   const resetExcludedModels = useCallback(() => {
@@ -355,8 +348,7 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
   const modelFilterControl = (align) => <ModelFilterSelect
     models={scopeMeta.availableModels}
     excludedKeys={excludedModels}
-    onToggle={toggleExcludedModel}
-    onReset={resetExcludedModels}
+    onApply={setExcludedModels}
     loading={summaryBlock.loading}
     align={align}
     helpText={RELATED_MODELS_HELP}

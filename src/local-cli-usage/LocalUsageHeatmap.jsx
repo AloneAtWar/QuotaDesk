@@ -3,7 +3,7 @@
 // log1p + 当前筛选 P95,统计卡沿用相同四项指标语义。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bot, Flame, TrendingUp, Trophy, X } from 'lucide-react';
-import { formatLocalTokensCompact, formatLocalTokensExact, formatLocalDayLabel, localHeatmapLevel, localHeatmapMax, localAgentsLine, toModelFilterKey } from './local-cli-usage-format';
+import { formatLocalTokensCompact, formatLocalTokensExact, formatLocalDayLabel, localHeatmapLevel, localHeatmapMax, localAgentsLine, modelNameTooltip, toModelFilterKey } from './local-cli-usage-format';
 import MergeSameModelsToggle from './MergeSameModelsToggle';
 import { ResizeHandle, useResizableHeight } from '../resize-handle';
 import { computeHeatmapCells, useHeatmapPan } from '../heatmap-pan';
@@ -192,7 +192,7 @@ export default function LocalUsageHeatmap({ summary, selectedDate, onSelectDate,
               : !selectedDate || !(dayModels?.models || []).length ? <span className="local-cli-models-hint">这一天没有本机用量记录</span>
                 : dayModels.models.map((model) => <div
                   key={`${model.modelKey}-${model.agents.join('-')}`} className={`local-cli-day-model-card${onExcludeModel ? ' removable' : ''}`}
-                  title={`${model.displayName}${model.rawModels.length > 1 ? `(${model.rawModels.length} 个原始名称)` : ''}\n${hideAgentLabel ? '' : `${localAgentsLine(model.agents, agentNames, 99)} · `}${formatLocalTokensExact(model.totalTokens)} Token`}
+                  title={`${modelNameTooltip(model)}\n${hideAgentLabel ? '' : `${localAgentsLine(model.agents, agentNames, 99)} · `}${formatLocalTokensExact(model.totalTokens)} Token`}
                 >
                   <div className="local-cli-day-model-card-head">
                     <b>{model.displayName}</b>

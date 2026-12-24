@@ -2,7 +2,7 @@
 // 只在当前界面临时排除/恢复模型,不修改底层扫描数据,也不影响其他界面或持久化配置。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, HelpCircle, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Check, ChevronDown, HelpCircle, Search, SlidersHorizontal } from 'lucide-react';
 import { UNKNOWN_MODEL_FILTER_KEY } from './local-cli-usage-format';
 
 const SEARCH_THRESHOLD = 6;
@@ -10,8 +10,7 @@ const SEARCH_THRESHOLD = 6;
 export default function ModelFilterSelect({
   models = [],
   excludedKeys = [],
-  onToggle,
-  onReset,
+  onApply,
   disabled = false,
   loading = false,
   align = 'right',
@@ -27,7 +26,8 @@ export default function ModelFilterSelect({
   const searchRef = useRef(null);
   const helpRef = useRef(null);
 
-  const excludedSet = useMemo(() => new Set(excludedKeys), [excludedKeys]);
+  const [draft, setDraft] = useState(new Set());
+  const [showError, setShowError] = useState(false);
 
   // 合并当前可用模型与已排除但暂未出现在当前列表里的 key,保证任何已排除模型都能恢复
   const allItems = useMemo(() => {
@@ -53,16 +53,41 @@ export default function ModelFilterSelect({
   const excludedCount = excludedKeys.length;
   const visibleCount = Math.max(0, totalCount - excludedCount);
 
+  const selectedCount = allItems.filter((item) => !draft.has(item.key)).length;
+
+  const changeDraft = (next) => {
+    setDraft(next);
+    setShowError(false);
+  };
+
+  const toggleMenu = () => {
+    if (!open) changeDraft(new Set(excludedKeys));
+    setOpen(!open);
+  };
+
+  const applySelection = () => {
+    if (!selectedCount) {
+      setShowError(true);
+      return;
+    }
+    if (draft.size !== excludedCount || excludedKeys.some((key) => !draft.has(key))) {
+      onApply([...draft]);
+    }
+    setOpen(false);
+    buttonRef.current?.focus();
+  };
+
   useLayoutEffect(() => {
     if (!open) return undefined;
     const position = () => {
       const rect = buttonRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const estimatedHeight = 320;
+      const estimatedHeight = 390;
       const preferredWidth = window.innerWidth >= 1900 ? 310 : window.innerWidth >= 1360 ? 286 : 256;
       const width = Math.min(preferredWidth, Math.max(216, window.innerWidth - 16));
       const spaceBelow = window.innerHeight - rect.bottom - 8;
       const openUpward = spaceBelow < 180 && rect.top > spaceBelow;
+      const top = Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - estimatedHeight));
       setMenuStyle({
         position: 'fixed',
         ...(align === 'left'
@@ -70,7 +95,8 @@ export default function ModelFilterSelect({
           : { right: Math.max(8, window.innerWidth - rect.right) }),
         ...(openUpward
           ? { bottom: Math.max(8, window.innerHeight - rect.top + 4) }
-          : { top: Math.min(rect.bottom + 4, Math.max(8, window.innerHeight - estimatedHeight)) }),
+          : { top }),
+        maxHeight: openUpward ? rect.top - 12 : window.innerHeight - top - 8,
         width,
       });
     };
@@ -132,19 +158,20 @@ export default function ModelFilterSelect({
     : `${visibleCount}/${totalCount}`;
 
   const buttonTitle = excludedCount > 0
-    ? `当前界面显示 ${visibleCount}/${totalCount} 个相关模型，已临时移除：${excludedNames}（仅本次查看生效，不影响全局）`
-    : `当前界面共匹配 ${totalCount} 个相关模型，点击可临时移除或筛选（仅当前界面生效，不影响全局）`;
+    ? `当前界面显示 ${visibleCount}/${totalCount} 个相关模型，未选中：${excludedNames}（仅本次查看生效，不影响全局）`
+    : `当前界面共匹配 ${totalCount} 个相关模型，点击筛选（仅当前界面生效，不影响全局）`;
 
   const menu = open && menuStyle ? createPortal(
     <div className="local-cli-model-filter-menu" style={menuStyle} ref={menuRef} role="dialog" aria-label="相关模型筛选">
       <div className="local-cli-model-filter-head">
         <div>
           <b>相关模型</b>
-          <small>仅当前界面生效，不删数据</small>
+          <small>仅当前界面生效</small>
         </div>
-        {excludedCount > 0 && <button type="button" className="local-cli-model-filter-reset" onClick={onReset} title="恢复所有已排除的模型">
-          <RotateCcw size={10} /> 恢复全部
-        </button>}
+        <span className="local-cli-model-filter-actions">
+          <button type="button" className="local-cli-model-filter-reset" onClick={() => changeDraft(new Set())}>全选</button>
+          <button type="button" className="local-cli-model-filter-reset" onClick={() => changeDraft(new Set(allItems.map((item) => item.key)))}>全不选</button>
+        </span>
       </div>
       {totalCount > SEARCH_THRESHOLD && <div className="local-cli-channel-search">
         <Search size={11} />
@@ -157,26 +184,33 @@ export default function ModelFilterSelect({
       </div>}
       <div className="local-cli-model-filter-list">
         {filtered.map((item) => {
-          const excluded = excludedSet.has(item.key);
+          const excluded = draft.has(item.key);
           return <button
             key={item.key}
             type="button"
             className={`local-cli-model-filter-item${excluded ? ' excluded' : ''}`}
             aria-pressed={!excluded}
-            title={excluded ? `点击恢复 ${item.displayName}` : `点击从当前界面移除 ${item.displayName}`}
-            onClick={() => onToggle(item.key)}
+            title={item.displayName}
+            onClick={() => {
+              const next = new Set(draft);
+              if (excluded) next.delete(item.key);
+              else next.add(item.key);
+              changeDraft(next);
+            }}
           >
             <span className="local-cli-model-filter-check" aria-hidden="true">
-              {excluded ? <X size={10} /> : <Check size={10} />}
+              {!excluded && <Check size={10} />}
             </span>
             <span className="local-cli-model-filter-name">{item.displayName}</span>
-            <small>{excluded ? '已移除' : '移除'}</small>
           </button>;
         })}
         {!filtered.length && <div className="local-cli-channel-empty">{totalCount ? '没有匹配的模型' : '当前暂无可筛选模型'}</div>}
       </div>
       {totalCount > 0 && <div className="local-cli-model-filter-foot">
-        <span>显示 {visibleCount} / {totalCount} 个模型</span>
+        {showError
+          ? <span role="alert">请至少选择一个模型</span>
+          : <span>已选 {selectedCount} / {totalCount} 个模型</span>}
+        <button type="button" className="primary-button" onClick={applySelection}>确定</button>
       </div>}
     </div>, document.body) : null;
 
@@ -189,7 +223,7 @@ export default function ModelFilterSelect({
       title={buttonTitle}
       aria-haspopup="dialog"
       aria-expanded={open}
-      onClick={() => setOpen((state) => !state)}
+      onClick={toggleMenu}
     >
       <SlidersHorizontal size={11} />
       <span className="local-cli-model-filter-label">相关模型</span>

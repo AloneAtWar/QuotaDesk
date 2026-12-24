@@ -92,19 +92,24 @@ const daysFromNow = (days) => minutesFromNow(days * 24 * 60);
 // 归因到具体账号。同一模型可以命中多个厂商（例如官方站与中转站）。
 // exact 用于固定模型 ID；regex 用于厂商模型族。未列出的内置厂商与自定义
 // 厂商默认关闭，由用户在厂商设置中显式开启。
+// 仅检查最后一段，避免把渠道名（如 kimi-proxy/gpt-6）当成模型名。
+const modelFamily = (prefix) => ({
+  enabled: true,
+  modelRules: [{ mode: 'regex', value: `(?:^|/)${prefix}[^/]*$` }],
+});
+
 export const builtinLocalAnalysisDefaults = {
-  zai: { enabled: true, modelRules: [{ mode: 'regex', value: '^glm-' }] },
-  codex: { enabled: true, modelRules: [{ mode: 'regex', value: '^gpt-' }] },
-  wlb: { enabled: true, modelRules: [{ mode: 'regex', value: '^gpt-' }] },
-  'kimi-subscription': { enabled: true, modelRules: [{ mode: 'regex', value: '^(?:k\\d|kimi(?:-|$))' }] },
-  deepseek: { enabled: true, modelRules: [{ mode: 'regex', value: '^deepseek(?:-|$)' }] },
-  minimax: { enabled: true, modelRules: [{ mode: 'regex', value: '^minimax(?:-|$)' }] },
-  grok: { enabled: true, modelRules: [{ mode: 'regex', value: '^grok(?:-|$)' }] },
-  mimo: { enabled: true, modelRules: [{ mode: 'regex', value: '^mimo(?:-|$)' }] },
-  claude: { enabled: true, modelRules: [{ mode: 'regex', value: '^claude(?:-|$)' }] },
-  gemini: { enabled: true, modelRules: [{ mode: 'regex', value: '^gemini(?:-|$)' }] },
-  // Antigravity 会话里既有 Gemini 也有 Claude / GPT-OSS 模型（与 gemini、claude 渠道重叠属预期）
-  antigravity: { enabled: true, modelRules: [{ mode: 'regex', value: '^(?:gemini|claude|gpt-oss)' }] },
+  zai: modelFamily('glm-'),
+  codex: modelFamily('gpt-'),
+  wlb: modelFamily('gpt-'),
+  'kimi-subscription': modelFamily('(?:k\\d|kimi(?:-|$))'),
+  deepseek: modelFamily('deepseek(?:-|$)'),
+  minimax: modelFamily('minimax(?:-|$)'),
+  grok: modelFamily('grok(?:-|$)'),
+  mimo: modelFamily('mimo(?:-|$)'),
+  claude: modelFamily('claude(?:-|$)'),
+  gemini: modelFamily('gemini(?:-|$)'),
+  antigravity: modelFamily('gemini'),
 };
 
 const localAnalysisDefault = (id) => {

@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { createDemoBridge } from '../src/demo/bridge.js';
 import { accountCountSnapshot } from '../src/demo/account-scenarios.js';
 import { builtinLocalAnalysisDefaults, providerCatalog } from '../src/data.js';
+import { modelNameTooltip } from '../src/local-cli-usage/local-cli-usage-format.js';
 
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require('node:sqlite');
@@ -114,8 +115,46 @@ test('channel, model, range and merge filters preserve totals', async () => {
   assert.ok(modelsWithoutFirst.models.every((row) => row.modelKey !== excludedTarget));
 });
 
+test('model tooltip lists original names with exact token counts in descending order', () => {
+  const displayName = 'gpt-6.3-astra';
+  const alias = 'wlbclub/' + displayName;
+  const row = { displayName, rawModels: [displayName, alias], rawModelTokens: { [displayName]: 200, [alias]: 1400 } };
+  assert.deepEqual(modelNameTooltip(row).split('\n').slice(2), [alias + ' · 1,400 Token', displayName + ' · 200 Token']);
+  assert.equal(modelNameTooltip({ displayName, rawModels: [displayName] }), displayName);
+});
+
+test('built-in model families match the last path segment only', () => {
+  const { createModelRuleMatcher } = require('../electron/cli-usage/normalize.cjs');
+  const samples = {
+    zai: 'glm-5.4', 'kimi-subscription': 'k3', deepseek: 'deepseek-v4', minimax: 'minimax-m3',
+    grok: 'grok-4.6', mimo: 'mimo-v2.5', claude: 'claude-sonnet', gemini: 'gemini-pro',
+    antigravity: 'gemini-pro', codex: 'gpt-6.3-astra', wlb: 'gpt-6.3-astra',
+  };
+  for (const [id, name] of Object.entries(samples)) {
+    const matches = createModelRuleMatcher(builtinLocalAnalysisDefaults[id].modelRules);
+    assert.ok(matches(name), id);
+    assert.ok(matches(`gateway/auto/${name}`), id);
+    assert.equal(matches(`${name}/unrelated`), false, id);
+  }
+});
+
+test('Antigravity excludes Claude and GPT-OSS with or without channel prefixes', () => {
+  const { createModelRuleMatcher } = require('../electron/cli-usage/normalize.cjs');
+  const matches = createModelRuleMatcher(builtinLocalAnalysisDefaults.antigravity.modelRules);
+  for (const name of ['claude', 'claude-sonnet', 'gpt-oss', 'gpt-oss-120b']) {
+    assert.equal(matches(name), false);
+    assert.equal(matches(`antigravity/${name}`), false);
+  }
+});
+
 test('wlbclub defaults to the same local model matching rules as codex', () => {
   assert.deepEqual(builtinLocalAnalysisDefaults.wlb, builtinLocalAnalysisDefaults.codex);
+  const { createModelRuleMatcher } = require('../electron/cli-usage/normalize.cjs');
+  const matches = createModelRuleMatcher(builtinLocalAnalysisDefaults.wlb.modelRules);
+  assert.ok(matches('gpt-6.3-astra'));
+  assert.ok(matches('wlbclub/gpt-6.3-astra'));
+  assert.ok(matches('codex/gpt-6.1-sol'));
+  assert.equal(matches('wlbclub/non-gpt-6.3-astra'), false);
   const wlbProvider = providerCatalog.find((provider) => provider.id === 'wlb');
   const codexProvider = providerCatalog.find((provider) => provider.id === 'codex');
   assert.deepEqual(wlbProvider?.localAnalysis, codexProvider?.localAnalysis);
