@@ -199,8 +199,8 @@ function App() {
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [theme, setTheme] = useState(() => initialConnection.theme || localStorage.getItem(THEME_KEY) || 'dark');
-  // 本机用量在远程页是只读会话:设置不落库,仅本页生效(合并同名模型开关等)
-  const [localCliSettings, setLocalCliSettings] = useState({ localCliUsage: { enabled: true, mergeSameModels: true } });
+  // 本机用量在远程页是只读会话:设置不落库,仅本页生效(合并同名模型、按系列合并开关等)
+  const [localCliSettings, setLocalCliSettings] = useState({ localCliUsage: { enabled: true, mergeSameModels: true, groupBySeries: false } });
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
 

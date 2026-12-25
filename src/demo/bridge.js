@@ -62,7 +62,7 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
   };
   let state = {
     accounts: data.accounts, providers: data.providers,
-    settings: { theme, onboarded: true, widget: false, historyDays: 0, localCliUsage: { enabled: true, mergeSameModels: true, scanWsl: false } },
+    settings: { theme, onboarded: true, widget: false, historyDays: 0, localCliUsage: { enabled: true, mergeSameModels: true, groupBySeries: false, scanWsl: false } },
     lastSync: new Date(now).toISOString(), runtime: { running: false, checking: false, nextPollAt: null },
   };
   const accountFor = (id) => state.accounts.find((account) => account.id === id);

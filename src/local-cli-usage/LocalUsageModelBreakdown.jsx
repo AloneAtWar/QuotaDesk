@@ -1,9 +1,10 @@
 // 模型拆分视图:不显示统计卡,标题下直接进入模型数据。
 // 列为 模型 / Token 用量 / 缓存命中率 / 占比;缓存命中率 = 缓存读取 /(新输入+缓存读取+缓存写入),
-// 该渠道不提供缓存字段时显示 —。合并开关只改变分组,不改变每行数值,条宽不按合并归一化。
-import { useMemo } from 'react';
-import { RotateCcw, X } from 'lucide-react';
+// 该渠道不提供缓存字段时显示 —。开启「按系列合并」时默认按系列折叠汇总,展开查看各系列下的明细。
+import { Fragment, useEffect, useMemo, useState } from 'react';
+import { ChevronRight, ChevronsDownUp, ChevronsUpDown, RotateCcw, X } from 'lucide-react';
 import { formatLocalTokensCompact, formatLocalTokensExact, formatLocalPercent, localAgentsLine, modelNameTooltip, toModelFilterKey } from './local-cli-usage-format';
+import { aggregateModelsBySeries } from './model-series';
 import MergeSameModelsToggle from './MergeSameModelsToggle';
 import RangeSelect from './RangeSelect';
 
@@ -24,22 +25,110 @@ const cacheHitRatio = (row) => {
   return (row.cacheReadTokens || 0) / base;
 };
 
-export default function LocalUsageModelBreakdown({ report, loading, error, rangeValue, onRangeChange, fixedRangeLabel = null, canMergeModels, mergeSameModels, onToggleMerge, sources, selectedAgent, onExcludeModel, excludedCount = 0, onResetExcluded }) {
+export default function LocalUsageModelBreakdown({
+  report,
+  loading,
+  error,
+  rangeValue,
+  onRangeChange,
+  fixedRangeLabel = null,
+  canMergeModels,
+  mergeSameModels,
+  onToggleMerge,
+  sources,
+  selectedAgent,
+  onExcludeModel,
+  excludedCount = 0,
+  onResetExcluded,
+  groupBySeries = false,
+  onExcludeSeries,
+}) {
+  const [expandedSeries, setExpandedSeries] = useState(() => new Set());
+  // 开启或切换「按系列合并」时回到默认折叠态
+  useEffect(() => {
+    setExpandedSeries(new Set());
+  }, [groupBySeries]);
+
   const agentNames = useMemo(() => Object.fromEntries((sources || []).map((source) => [source.agent, source.displayName])), [sources]);
-  const models = report?.models || [];
+  const agentOrder = useMemo(() => (sources || []).map((source) => source.agent), [sources]);
+  const models = useMemo(() => report?.models || [], [report]);
+  const seriesGroups = useMemo(() => (groupBySeries ? aggregateModelsBySeries(models, { agentOrder }) : []), [groupBySeries, models, agentOrder]);
   // 全部渠道 + 开启合并,或已指定单个渠道时,行内不再标注 CLI 来源
   const hideAgentLabel = (canMergeModels && mergeSameModels) || selectedAgent !== 'all';
   // 合并开关只改变分组,不改变每行数值;条宽按各行自身 total,不按合并后归一化
   const maxTotal = useMemo(() => models.reduce((max, row) => Math.max(max, row.totalTokens), 0), [models]);
+  const maxSeriesTotal = useMemo(() => seriesGroups.reduce((max, group) => Math.max(max, group.totalTokens), 0), [seriesGroups]);
   const periodTotal = useMemo(() => models.reduce((sum, row) => sum + (Number(row.totalTokens) || 0), 0), [models]);
   const rangeTitle = report?.range?.start ? `周期总计 ${formatLocalTokensExact(periodTotal)} Token · ${report.range.start} 至 ${report.range.end}` : (models.length ? `周期总计 ${formatLocalTokensExact(periodTotal)} Token` : undefined);
   const removable = typeof onExcludeModel === 'function';
+  const allExpanded = groupBySeries && seriesGroups.length > 0 && seriesGroups.every((group) => expandedSeries.has(group.seriesKey));
+
+  const toggleSeries = (seriesKey) => {
+    setExpandedSeries((old) => {
+      const next = new Set(old);
+      if (next.has(seriesKey)) next.delete(seriesKey);
+      else next.add(seriesKey);
+      return next;
+    });
+  };
+
+  const toggleAllSeries = () => {
+    if (allExpanded) setExpandedSeries(new Set());
+    else setExpandedSeries(new Set(seriesGroups.map((group) => group.seriesKey)));
+  };
+
+  const renderModelRow = (row, { nested = false, barMax = maxTotal } = {}) => {
+    const agentsLine = localAgentsLine(row.agents, agentNames);
+    const fullAgents = row.agents.map((id) => agentNames[id] || id).join(' + ');
+    const ratio = cacheHitRatio(row);
+    const tip = [
+      modelNameTooltip(row),
+      fullAgents,
+      `新输入 ${formatLocalTokensExact(row.inputTokens)}`,
+      `缓存读取 ${formatLocalTokensExact(row.cacheReadTokens)}`,
+      `缓存写入 ${formatLocalTokensExact(row.cacheWriteTokens)}`,
+      `输出 ${formatLocalTokensExact(row.outputTokens)}`,
+      row.extraTokens > 0 ? `其他 ${formatLocalTokensExact(row.extraTokens)}` : null,
+      `合计 ${formatLocalTokensExact(row.totalTokens)} Token · ${formatLocalTokensExact(row.requests)} 次请求 · ${row.sessions} 个会话`,
+    ].filter(Boolean).join('\n');
+    const barWidth = row.totalTokens > 0 && barMax > 0 ? Math.max(2, Math.round((row.totalTokens / barMax) * 100)) : 0;
+    return <div key={`${nested ? 'child-' : ''}${row.modelKey}-${row.agents.join('-')}`} className={`local-cli-model-row${nested ? ' series-child-row' : ''}`} title={tip}>
+      <div className="col-model">
+        <b>{row.displayName}</b>
+        {!hideAgentLabel && <small>{agentsLine}{!canMergeModels ? '' : row.agents.length > 1 ? ` · ${row.agents.length} 个渠道` : ''}</small>}
+      </div>
+      <div className="col-usage">
+        <div className="col-bar"><span className={`local-cli-total-bar${nested ? ' child' : ''}`} style={{ width: `${barWidth}%` }} /></div>
+        <div className="col-total">{formatLocalTokensCompact(row.totalTokens)}</div>
+      </div>
+      <div className="col-cache">{ratio === null ? '—' : formatLocalPercent(ratio)}</div>
+      <div className="col-share">{formatLocalPercent(row.share)}</div>
+      {removable && <div className="col-action">
+        <button
+          type="button"
+          className="local-cli-model-row-remove"
+          title={`从当前界面移除 ${row.displayName}（仅本次查看生效）`}
+          aria-label={`从当前界面移除 ${row.displayName}`}
+          onClick={(event) => { event.stopPropagation(); onExcludeModel(toModelFilterKey(row.modelKey)); }}
+        ><X size={11} /></button>
+      </div>}
+    </div>;
+  };
 
   return <div className={`local-cli-models-view${removable ? ' removable' : ''}`}>
     <div className="local-cli-model-toolbar">
       <span className="local-cli-range-total" title={rangeTitle}>
         周期总计： <b>{models.length ? formatLocalTokensCompact(periodTotal) : '—'}</b> Token
       </span>
+      {groupBySeries && seriesGroups.length > 0 && <button
+        type="button"
+        className="local-cli-series-expand-all"
+        title={allExpanded ? '收起全部系列' : '展开全部系列'}
+        aria-label={allExpanded ? '收起全部系列' : '展开全部系列'}
+        onClick={toggleAllSeries}
+      >
+        {allExpanded ? <ChevronsDownUp size={12} /> : <ChevronsUpDown size={12} />}
+      </button>}
       {canMergeModels && <MergeSameModelsToggle checked={mergeSameModels} onChange={onToggleMerge} />}
       {fixedRangeLabel
         ? <span className="local-cli-range-select fixed" title="已按所选期间统计该期间的全部用量">{fixedRangeLabel}</span>
@@ -47,7 +136,7 @@ export default function LocalUsageModelBreakdown({ report, loading, error, range
     </div>
     <div className="local-cli-model-table">
       <div className="local-cli-model-header" aria-hidden="true">
-        <span className="col-model">{hideAgentLabel ? '模型' : '模型 / 渠道'}</span>
+        <span className="col-model">{groupBySeries ? (hideAgentLabel ? '模型系列' : '模型系列 / 渠道') : (hideAgentLabel ? '模型' : '模型 / 渠道')}</span>
         <span className="col-usage">Token 用量</span>
         <span className="col-cache">缓存命中率</span>
         <span className="col-share">占比</span>
@@ -62,42 +151,65 @@ export default function LocalUsageModelBreakdown({ report, loading, error, range
                 {excludedCount > 0 && onResetExcluded && <button type="button" className="outline-button local-cli-restore-inline" onClick={onResetExcluded}><RotateCcw size={12} /> 恢复全部模型</button>}
               </div>
             </div>
-              : models.map((row) => {
-                const agentsLine = localAgentsLine(row.agents, agentNames);
-                const fullAgents = row.agents.map((id) => agentNames[id] || id).join(' + ');
-                const ratio = cacheHitRatio(row);
-                const tip = [
-                  modelNameTooltip(row),
-                  fullAgents,
-                  `新输入 ${formatLocalTokensExact(row.inputTokens)}`,
-                  `缓存读取 ${formatLocalTokensExact(row.cacheReadTokens)}`,
-                  `缓存写入 ${formatLocalTokensExact(row.cacheWriteTokens)}`,
-                  `输出 ${formatLocalTokensExact(row.outputTokens)}`,
-                  row.extraTokens > 0 ? `其他 ${formatLocalTokensExact(row.extraTokens)}` : null,
-                  `合计 ${formatLocalTokensExact(row.totalTokens)} Token · ${formatLocalTokensExact(row.requests)} 次请求 · ${row.sessions} 个会话`,
-                ].filter(Boolean).join('\n');
-                return <div key={`${row.modelKey}-${row.agents.join('-')}`} className="local-cli-model-row" title={tip}>
-                  <div className="col-model">
-                    <b>{row.displayName}</b>
-                    {!hideAgentLabel && <small>{agentsLine}{!canMergeModels ? '' : row.agents.length > 1 ? ` · ${row.agents.length} 个渠道` : ''}</small>}
-                  </div>
-                  <div className="col-usage">
-                    <div className="col-bar"><span className="local-cli-total-bar" style={{ width: `${row.totalTokens > 0 && maxTotal > 0 ? Math.max(2, Math.round((row.totalTokens / maxTotal) * 100)) : 0}%` }} /></div>
-                    <div className="col-total">{formatLocalTokensCompact(row.totalTokens)}</div>
-                  </div>
-                  <div className="col-cache">{ratio === null ? '—' : formatLocalPercent(ratio)}</div>
-                  <div className="col-share">{formatLocalPercent(row.share)}</div>
-                  {removable && <div className="col-action">
-                    <button
-                      type="button"
-                      className="local-cli-model-row-remove"
-                      title={`从当前界面移除 ${row.displayName}（仅本次查看生效）`}
-                      aria-label={`从当前界面移除 ${row.displayName}`}
-                      onClick={(event) => { event.stopPropagation(); onExcludeModel(toModelFilterKey(row.modelKey)); }}
-                    ><X size={11} /></button>
-                  </div>}
-                </div>;
-              })}
+              : groupBySeries
+                ? seriesGroups.map((series) => {
+                  const isExpanded = expandedSeries.has(series.seriesKey);
+                  const agentsLine = localAgentsLine(series.agents, agentNames);
+                  const fullAgents = series.agents.map((id) => agentNames[id] || id).join(' + ');
+                  const ratio = cacheHitRatio(series);
+                  const tip = [
+                    `${series.displayName} · ${series.modelCount} 个模型`,
+                    fullAgents,
+                    `新输入 ${formatLocalTokensExact(series.inputTokens)}`,
+                    `缓存读取 ${formatLocalTokensExact(series.cacheReadTokens)}`,
+                    `缓存写入 ${formatLocalTokensExact(series.cacheWriteTokens)}`,
+                    `输出 ${formatLocalTokensExact(series.outputTokens)}`,
+                    series.extraTokens > 0 ? `其他 ${formatLocalTokensExact(series.extraTokens)}` : null,
+                    `合计 ${formatLocalTokensExact(series.totalTokens)} Token · ${formatLocalTokensExact(series.requests)} 次请求`,
+                  ].filter(Boolean).join('\n');
+                  const barWidth = series.totalTokens > 0 && maxSeriesTotal > 0
+                    ? Math.max(2, Math.round((series.totalTokens / maxSeriesTotal) * 100))
+                    : 0;
+                  return <Fragment key={series.seriesKey}>
+                    <div
+                      className={`local-cli-model-row series-row${isExpanded ? ' expanded' : ''}`}
+                      title={tip}
+                      onClick={() => toggleSeries(series.seriesKey)}
+                    >
+                      <div className="col-model">
+                        <button
+                          type="button"
+                          className="local-cli-series-row-toggle"
+                          aria-expanded={isExpanded}
+                          onClick={(event) => { event.stopPropagation(); toggleSeries(series.seriesKey); }}
+                        >
+                          <ChevronRight size={13} className="local-cli-series-chevron" aria-hidden="true" />
+                          <span className="local-cli-series-row-copy">
+                            <b>{series.displayName}</b>
+                            <small>{series.modelCount} 个模型{!hideAgentLabel && agentsLine ? ` · ${agentsLine}` : ''}</small>
+                          </span>
+                        </button>
+                      </div>
+                      <div className="col-usage">
+                        <div className="col-bar"><span className="local-cli-total-bar" style={{ width: `${barWidth}%` }} /></div>
+                        <div className="col-total">{formatLocalTokensCompact(series.totalTokens)}</div>
+                      </div>
+                      <div className="col-cache">{ratio === null ? '—' : formatLocalPercent(ratio)}</div>
+                      <div className="col-share">{formatLocalPercent(series.share)}</div>
+                      {removable && <div className="col-action">
+                        {onExcludeSeries && <button
+                          type="button"
+                          className="local-cli-model-row-remove"
+                          title={`从当前界面移除 ${series.displayName}（仅本次查看生效）`}
+                          aria-label={`从当前界面移除 ${series.displayName}`}
+                          onClick={(event) => { event.stopPropagation(); onExcludeSeries(series.seriesKey, series.items); }}
+                        ><X size={11} /></button>}
+                      </div>}
+                    </div>
+                    {isExpanded && series.items.map((child) => renderModelRow(child, { nested: true, barMax: maxSeriesTotal }))}
+                  </Fragment>;
+                })
+                : models.map((row) => renderModelRow(row))}
       </div>
     </div>
   </div>;

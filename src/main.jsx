@@ -324,6 +324,7 @@ const normalizeSettings = (value = {}) => {
     localCliUsage: {
       enabled: false,
       mergeSameModels: true,
+      groupBySeries: false,
       // Windows 下默认连同 WSL 发行版内的 CLI 数据一起统计
       scanWsl: true,
       ...(value.localCliUsage && typeof value.localCliUsage === 'object' ? value.localCliUsage : {}),

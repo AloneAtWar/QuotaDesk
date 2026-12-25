@@ -14,9 +14,11 @@ import { TransientToast, useTransientToast } from '../transient-toast';
 import {
   formatLocalDateTime, localTimeZone, canMergeModelsFor, toModelFilterKey,
 } from './local-cli-usage-format';
+import { seriesModelKeysInScope } from './model-series';
 import { resolvePeriodDateBounds } from '../history-period';
 
 const RELATED_MODELS_HELP = '按最后一个 / 后的模型名合并统计。模型匹配无法区分具体账号。';
+const GLOBAL_RELATED_MODELS_HELP = '按最后一个 / 后的模型名合并统计，支持按系列分组筛选与合并展示。模型匹配无法区分具体账号。';
 
 const VIEWS = [
   { key: 'heatmap', label: '热力图' },
@@ -49,7 +51,9 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
     ? modelRules.map((rule) => ({ mode: rule.mode, value: rule.value }))
     : undefined), [modelRules]);
   const queryExcludedModels = useMemo(() => (excludedModels.length ? excludedModels : undefined), [excludedModels]);
+  const allowSeriesGrouping = !embedded;
   const mergeSameModels = settings?.localCliUsage?.mergeSameModels !== false;
+  const groupBySeries = allowSeriesGrouping && settings?.localCliUsage?.groupBySeries === true;
   const canMergeModels = canMergeModelsFor(selectedAgent);
   const sources = sourcesBlock.data || [];
   const [scopeMeta, setScopeMeta] = useState({ matchedModels: [], availableModels: [], recordsByAgent: null });
@@ -76,12 +80,29 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
     setExcludedModels((old) => (old.includes(normalized) ? old : [...old, normalized]));
   }, []);
 
+  const excludeSeries = useCallback((seriesKey, fallbackRows = []) => {
+    const keys = seriesModelKeysInScope(seriesKey, scopeMeta.availableModels, fallbackRows);
+    if (!keys.length) return;
+    setExcludedModels((old) => {
+      const next = new Set(old);
+      let changed = false;
+      for (const key of keys) {
+        if (!next.has(key)) { next.add(key); changed = true; }
+      }
+      return changed ? [...next] : old;
+    });
+  }, [scopeMeta.availableModels]);
+
   const resetExcludedModels = useCallback(() => {
     setExcludedModels([]);
   }, []);
 
   const updateMergeSameModels = useCallback((next) => {
     setSettings((old) => ({ ...old, localCliUsage: { ...(old.localCliUsage || {}), mergeSameModels: next } }));
+  }, [setSettings]);
+
+  const updateGroupBySeries = useCallback((next) => {
+    setSettings((old) => ({ ...old, localCliUsage: { ...(old.localCliUsage || {}), groupBySeries: next } }));
   }, [setSettings]);
 
   // ---- 数据加载 -----------------------------------------------------------
@@ -319,6 +340,8 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
         periodMode={Boolean(period)}
         resizable={!embedded}
         onExcludeModel={excludeModel}
+        groupBySeries={groupBySeries}
+        onExcludeSeries={allowSeriesGrouping ? excludeSeries : undefined}
       />
       : <LocalUsageModelBreakdown
         report={rangeModelsBlock.data}
@@ -335,6 +358,8 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
         onExcludeModel={excludeModel}
         excludedCount={excludedModels.length}
         onResetExcluded={resetExcludedModels}
+        groupBySeries={groupBySeries}
+        onExcludeSeries={allowSeriesGrouping ? excludeSeries : undefined}
       />;
   };
 
@@ -346,9 +371,12 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
     onApply={setExcludedModels}
     loading={summaryBlock.loading}
     align={align}
-    helpText={RELATED_MODELS_HELP}
+    helpText={allowSeriesGrouping ? GLOBAL_RELATED_MODELS_HELP : RELATED_MODELS_HELP}
     onHelpClick={showHelpToast}
     disabled={!scopeMeta.availableModels.length && !excludedModels.length}
+    groupBySeriesFolder={allowSeriesGrouping}
+    mergeBySeries={groupBySeries}
+    onToggleMergeBySeries={allowSeriesGrouping ? updateGroupBySeries : undefined}
   />;
 
   return <section className={`${embedded ? '' : 'surface-section '}local-cli-page${embedded ? ' embedded' : ''}`} data-view={activeView}>

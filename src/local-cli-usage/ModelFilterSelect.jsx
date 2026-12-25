@@ -1,9 +1,11 @@
 // 相关模型筛选下拉面板:供全局本机用量与单账号本机用量共用。
-// 只在当前界面临时排除/恢复模型,不修改底层扫描数据,也不影响其他界面或持久化配置。
+// 全局页按模型系列以文件夹形态分组，支持单系列全选/全不选，并在右上角提供「按系列合并」开关；
+// 单账号详情页维持平铺筛选。只在当前界面临时排除/恢复模型,不修改底层扫描数据。
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, HelpCircle, Search, SlidersHorizontal } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Folder, FolderOpen, HelpCircle, Minus, Search, SlidersHorizontal } from 'lucide-react';
 import { UNKNOWN_MODEL_FILTER_KEY } from './local-cli-usage-format';
+import { groupFilterModelsBySeries } from './model-series';
 
 const SEARCH_THRESHOLD = 6;
 
@@ -16,17 +18,21 @@ export default function ModelFilterSelect({
   align = 'right',
   helpText = '',
   onHelpClick,
+  groupBySeriesFolder = false,
+  mergeBySeries = false,
+  onToggleMergeBySeries,
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [menuStyle, setMenuStyle] = useState(null);
   const [helpAnchor, setHelpAnchor] = useState(null);
+  const [expandedFolders, setExpandedFolders] = useState(() => new Set());
   const buttonRef = useRef(null);
   const menuRef = useRef(null);
   const searchRef = useRef(null);
   const helpRef = useRef(null);
 
-  const [draft, setDraft] = useState(new Set());
+  const [draft, setDraft] = useState(() => new Set());
   const [showError, setShowError] = useState(false);
 
   // 合并当前可用模型与已排除但暂未出现在当前列表里的 key,保证任何已排除模型都能恢复
@@ -43,25 +49,72 @@ export default function ModelFilterSelect({
     return [...map.values()];
   }, [models, excludedKeys]);
 
+  const keyword = query.trim().toLowerCase();
+
   const filtered = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
     if (!keyword) return allItems;
     return allItems.filter((item) => item.displayName.toLowerCase().includes(keyword) || item.key.toLowerCase().includes(keyword));
-  }, [allItems, query]);
+  }, [allItems, keyword]);
+
+  const seriesGroups = useMemo(() => (groupBySeriesFolder ? groupFilterModelsBySeries(allItems) : []), [allItems, groupBySeriesFolder]);
+
+  const filteredSeriesGroups = useMemo(() => {
+    if (!groupBySeriesFolder) return [];
+    if (!keyword) return seriesGroups;
+    const result = [];
+    for (const group of seriesGroups) {
+      if (group.label.toLowerCase().includes(keyword) || group.key.toLowerCase().includes(keyword)) {
+        result.push(group);
+        continue;
+      }
+      const matchedItems = group.items.filter((item) => item.displayName.toLowerCase().includes(keyword) || item.key.toLowerCase().includes(keyword));
+      if (matchedItems.length) result.push({ ...group, items: matchedItems });
+    }
+    return result;
+  }, [groupBySeriesFolder, seriesGroups, keyword]);
 
   const totalCount = allItems.length;
   const excludedCount = excludedKeys.length;
   const visibleCount = Math.max(0, totalCount - excludedCount);
 
   const selectedCount = allItems.filter((item) => !draft.has(item.key)).length;
+  const allFoldersExpanded = groupBySeriesFolder
+    && seriesGroups.length > 0
+    && seriesGroups.every((group) => expandedFolders.has(group.key));
 
   const changeDraft = (next) => {
     setDraft(next);
     setShowError(false);
   };
 
+  const toggleFolder = (seriesKey) => {
+    setExpandedFolders((old) => {
+      const next = new Set(old);
+      if (next.has(seriesKey)) next.delete(seriesKey);
+      else next.add(seriesKey);
+      return next;
+    });
+  };
+
+  const toggleAllFolders = () => {
+    if (allFoldersExpanded) setExpandedFolders(new Set());
+    else setExpandedFolders(new Set(seriesGroups.map((group) => group.key)));
+  };
+
+  const toggleSeriesSelection = (items, allSelected) => {
+    const next = new Set(draft);
+    for (const item of items) {
+      if (allSelected) next.add(item.key);
+      else next.delete(item.key);
+    }
+    changeDraft(next);
+  };
+
   const toggleMenu = () => {
-    if (!open) changeDraft(new Set(excludedKeys));
+    if (!open) {
+      changeDraft(new Set(excludedKeys));
+      setExpandedFolders(new Set());
+    }
     setOpen(!open);
   };
 
@@ -82,8 +135,10 @@ export default function ModelFilterSelect({
     const position = () => {
       const rect = buttonRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const estimatedHeight = 390;
-      const preferredWidth = window.innerWidth >= 1900 ? 310 : window.innerWidth >= 1360 ? 286 : 256;
+      const estimatedHeight = groupBySeriesFolder ? 430 : 390;
+      const preferredWidth = groupBySeriesFolder
+        ? (window.innerWidth >= 1900 ? 344 : window.innerWidth >= 1360 ? 316 : 284)
+        : (window.innerWidth >= 1900 ? 310 : window.innerWidth >= 1360 ? 286 : 256);
       const width = Math.min(preferredWidth, Math.max(216, window.innerWidth - 16));
       const spaceBelow = window.innerHeight - rect.bottom - 8;
       const openUpward = spaceBelow < 180 && rect.top > spaceBelow;
@@ -119,7 +174,7 @@ export default function ModelFilterSelect({
       window.removeEventListener('resize', position);
       window.removeEventListener('keydown', closeOnEscape);
     };
-  }, [open, align]);
+  }, [open, align, groupBySeriesFolder]);
 
   useEffect(() => {
     if (open) {
@@ -157,54 +212,143 @@ export default function ModelFilterSelect({
     ? '…'
     : `${visibleCount}/${totalCount}`;
 
+  const mergeHint = groupBySeriesFolder && mergeBySeries ? '，已开启按系列合并' : '';
   const buttonTitle = excludedCount > 0
-    ? `当前界面显示 ${visibleCount}/${totalCount} 个相关模型，未选中：${excludedNames}（仅本次查看生效，不影响全局）`
-    : `当前界面共匹配 ${totalCount} 个相关模型，点击筛选（仅当前界面生效，不影响全局）`;
+    ? `当前界面显示 ${visibleCount}/${totalCount} 个相关模型${mergeHint}，未选中：${excludedNames}（仅本次查看生效，不影响全局）`
+    : `当前界面共匹配 ${totalCount} 个相关模型${mergeHint}，点击筛选（仅当前界面生效，不影响全局）`;
+
+  const renderFlatItem = (item, nested = false) => {
+    const excluded = draft.has(item.key);
+    return <button
+      key={item.key}
+      type="button"
+      className={`local-cli-model-filter-item${nested ? ' child' : ''}${excluded ? ' excluded' : ''}`}
+      aria-pressed={!excluded}
+      title={item.displayName}
+      onClick={() => {
+        const next = new Set(draft);
+        if (excluded) next.delete(item.key);
+        else next.add(item.key);
+        changeDraft(next);
+      }}
+    >
+      <span className="local-cli-model-filter-check" aria-hidden="true">
+        {!excluded && <Check size={10} />}
+      </span>
+      <span className="local-cli-model-filter-name">{item.displayName}</span>
+    </button>;
+  };
 
   const menu = open && menuStyle ? createPortal(
-    <div className="local-cli-model-filter-menu" style={menuStyle} ref={menuRef} role="dialog" aria-label="相关模型筛选">
+    <div className={`local-cli-model-filter-menu${groupBySeriesFolder ? ' grouped' : ''}`} style={menuStyle} ref={menuRef} role="dialog" aria-label="相关模型筛选">
       <div className="local-cli-model-filter-head">
         <div>
           <b>相关模型</b>
           <small>仅当前界面生效</small>
         </div>
-        <span className="local-cli-model-filter-actions">
-          <button type="button" className="local-cli-model-filter-reset" onClick={() => changeDraft(new Set())}>全选</button>
-          <button type="button" className="local-cli-model-filter-reset" onClick={() => changeDraft(new Set(allItems.map((item) => item.key)))}>全不选</button>
-        </span>
+        {groupBySeriesFolder && typeof onToggleMergeBySeries === 'function'
+          ? <button
+            type="button"
+            className={`local-cli-merge-toggle local-cli-series-merge-toggle${mergeBySeries ? ' on' : ''}`}
+            role="switch"
+            aria-checked={mergeBySeries}
+            aria-label="按系列合并"
+            title="开启后，热力图当日模型与模型拆分按系列聚合显示"
+            onClick={() => onToggleMergeBySeries(!mergeBySeries)}
+          >
+            <span className="local-cli-merge-track"><i className="local-cli-merge-knob" /></span>
+            <span className="local-cli-merge-label">按系列合并</span>
+          </button>
+          : <span className="local-cli-model-filter-actions">
+            <button type="button" className="local-cli-model-filter-reset" onClick={() => changeDraft(new Set())}>全选</button>
+            <button type="button" className="local-cli-model-filter-reset" onClick={() => changeDraft(new Set(allItems.map((item) => item.key)))}>全不选</button>
+          </span>}
       </div>
       {totalCount > SEARCH_THRESHOLD && <div className="local-cli-channel-search">
         <Search size={11} />
         <input
           ref={searchRef}
           value={query}
-          placeholder="搜索模型"
+          placeholder={groupBySeriesFolder ? '搜索系列或模型' : '搜索模型'}
           onChange={(event) => setQuery(event.target.value)}
         />
       </div>}
-      <div className="local-cli-model-filter-list">
-        {filtered.map((item) => {
-          const excluded = draft.has(item.key);
-          return <button
-            key={item.key}
-            type="button"
-            className={`local-cli-model-filter-item${excluded ? ' excluded' : ''}`}
-            aria-pressed={!excluded}
-            title={item.displayName}
-            onClick={() => {
-              const next = new Set(draft);
-              if (excluded) next.delete(item.key);
-              else next.add(item.key);
-              changeDraft(next);
-            }}
-          >
-            <span className="local-cli-model-filter-check" aria-hidden="true">
-              {!excluded && <Check size={10} />}
-            </span>
-            <span className="local-cli-model-filter-name">{item.displayName}</span>
-          </button>;
-        })}
-        {!filtered.length && <div className="local-cli-channel-empty">{totalCount ? '没有匹配的模型' : '当前暂无可筛选模型'}</div>}
+      {groupBySeriesFolder && totalCount > 0 && <div className="local-cli-model-filter-subbar">
+        <button
+          type="button"
+          className="local-cli-model-filter-fold"
+          disabled={Boolean(keyword) || !seriesGroups.length}
+          onClick={toggleAllFolders}
+        >
+          {allFoldersExpanded ? '全部收起' : '全部展开'}
+        </button>
+        <span className="local-cli-model-filter-actions">
+          <button type="button" className="local-cli-model-filter-reset" onClick={() => changeDraft(new Set())}>全选</button>
+          <button type="button" className="local-cli-model-filter-reset" onClick={() => changeDraft(new Set(allItems.map((item) => item.key)))}>全不选</button>
+        </span>
+      </div>}
+      <div className={`local-cli-model-filter-list${groupBySeriesFolder ? ' grouped' : ''}`}>
+        {groupBySeriesFolder
+          ? (filteredSeriesGroups.length
+            ? filteredSeriesGroups.map((group) => {
+              const totalInGroup = group.items.length;
+              const selectedInGroup = group.items.filter((item) => !draft.has(item.key)).length;
+              const allSelected = selectedInGroup === totalInGroup && totalInGroup > 0;
+              const noneSelected = selectedInGroup === 0;
+              const partial = !allSelected && !noneSelected;
+              const isExpanded = Boolean(keyword) || expandedFolders.has(group.key);
+              const folderLabel = allSelected ? `取消全选 ${group.label}` : `全选 ${group.label}`;
+              return <div
+                key={group.key}
+                className={`local-cli-series-folder${isExpanded ? ' open' : ''}${noneSelected ? ' excluded' : ''}`}
+              >
+                <div className="local-cli-series-folder-head">
+                  <button
+                    type="button"
+                    className="local-cli-series-folder-chevron-btn"
+                    aria-label={isExpanded ? `收起 ${group.label}` : `展开 ${group.label}`}
+                    aria-expanded={isExpanded}
+                    onClick={() => toggleFolder(group.key)}
+                  >
+                    <ChevronRight size={12} className="local-cli-series-folder-chevron" />
+                  </button>
+                  <button
+                    type="button"
+                    className="local-cli-series-folder-checkbox"
+                    role="checkbox"
+                    aria-checked={allSelected ? 'true' : partial ? 'mixed' : 'false'}
+                    aria-label={folderLabel}
+                    title={folderLabel}
+                    onClick={() => toggleSeriesSelection(group.items, allSelected)}
+                  >
+                    <span className={`local-cli-model-filter-check${partial ? ' partial' : ''}${noneSelected ? ' unchecked' : ''}`} aria-hidden="true">
+                      {allSelected && <Check size={10} />}
+                      {partial && <Minus size={10} />}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="local-cli-series-folder-toggle"
+                    aria-expanded={isExpanded}
+                    title={`${group.label}（已选 ${selectedInGroup}/${totalInGroup}）`}
+                    onClick={() => toggleFolder(group.key)}
+                  >
+                    {isExpanded
+                      ? <FolderOpen size={13} className="local-cli-series-folder-icon" />
+                      : <Folder size={13} className="local-cli-series-folder-icon" />}
+                    <span className="local-cli-series-folder-name">{group.label}</span>
+                    <span className="local-cli-series-folder-count">{selectedInGroup}/{totalInGroup}</span>
+                  </button>
+                </div>
+                {isExpanded && <div className="local-cli-series-folder-items" role="group" aria-label={group.label}>
+                  {group.items.map((item) => renderFlatItem(item, true))}
+                </div>}
+              </div>;
+            })
+            : <div className="local-cli-channel-empty">{totalCount ? '没有匹配的系列或模型' : '当前暂无可筛选模型'}</div>)
+          : (filtered.length
+            ? filtered.map((item) => renderFlatItem(item, false))
+            : <div className="local-cli-channel-empty">{totalCount ? '没有匹配的模型' : '当前暂无可筛选模型'}</div>)}
       </div>
       {totalCount > 0 && <div className="local-cli-model-filter-foot">
         {showError
@@ -218,7 +362,7 @@ export default function ModelFilterSelect({
     <button
       type="button"
       ref={buttonRef}
-      className="local-cli-model-filter-select"
+      className={`local-cli-model-filter-select${groupBySeriesFolder && mergeBySeries ? ' series-merged' : ''}`}
       disabled={disabled}
       title={buttonTitle}
       aria-haspopup="dialog"
