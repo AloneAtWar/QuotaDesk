@@ -27,7 +27,7 @@ const isExcludedRow = (row, excludedModels) => {
   });
 };
 
-export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } = {}) {
+export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark', platform = 'win32' } = {}) {
   const today = dateInZone(now, snapshot.timezone);
   const captureDate = dateInZone(Date.parse(snapshot.capturedAt), snapshot.timezone);
   const dateShift = Math.round((Date.parse(today) - Date.parse(captureDate)) / DAY);
@@ -174,7 +174,7 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
   const stateResult = (id) => ({ ok: accountFor(id)?.status !== 'warning', message: accountFor(id)?.lastError || '已读取固定额度快照', state: clone(state) });
   const unsupported = async () => { throw new Error('演示模式不连接真实服务，也不保存凭据'); };
   return {
-    isDesktop: false, isDemo: true,
+    isDesktop: false, isDemo: true, platform,
     loadState: async () => clone(state),
     saveState: async (next) => { state = { ...clone(next), runtime: state.runtime }; return clone(state); },
     onStateUpdated: () => () => {},
@@ -217,5 +217,12 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
     disconnectProviderUsage: async (id) => { if (accountFor(id)) accountFor(id).usageConnection.status = 'disconnected'; return { state: clone(state) }; },
     clearHistory: async () => { data.history = {}; return true; },
     setWidgetVisible: async () => false,
+    setWidgetPresentation: async (presentation) => (platform === 'darwin' ? (presentation === 'floating' ? 'floating' : 'island') : 'floating'),
+    getIslandLayout: async () => null,
+    setIslandMousePassthrough: () => {},
+    setIslandExpanded: async (expanded, options) => ({ expanded: Boolean(expanded), pinned: Boolean(options?.pinned) }),
+    onIslandLayout: () => () => {},
+    onIslandCollapse: () => () => {},
+    onIslandVisibility: () => () => {},
   };
 }

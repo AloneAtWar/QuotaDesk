@@ -29,6 +29,8 @@ import { buildRefreshQueues, getUpcomingRefreshItems } from './upcoming-refresh'
 import { isCycleWindowKey, wasteWindowLabel } from './waste-statistics';
 import { currencySymbol, isBalanceKey, normalizeBalanceHistoryPoints } from './balance-currency';
 import { isDefaultWidgetOrder, moveOrderIndex, orderWidgetWindows, resolveAccountWidgetOrderItems, widgetMeterShort, windowDisplayLabel } from './widget-window-order';
+import DynamicIslandApp, { DynamicIslandSettingsPreview, IslandErrorBoundary } from './dynamic-island/DynamicIslandApp';
+import { isMacPlatform, resolveClientWidgetPresentation } from './dynamic-island/presentation';
 import './styles.css';
 
 const formatReset = (resetAt) => {
@@ -317,6 +319,8 @@ const normalizeSettings = (value = {}) => {
     historyDays: [0, 3, 7, 15, 30, 60, 90].includes(Number(value.historyDays)) ? Number(value.historyDays) : 7,
     widgetScale: clampWidgetScale(value.widgetScale ?? byWidth ?? (legacySize ? legacySize / WIDGET_BASE_SIZE.width : 0.9)),
     widgetLength: clampWidgetLength(value.widgetLength ?? 0.9),
+    // macOS 常驻展示形式：缺省时在 macOS 默认走灵动岛，仅显式切换为 floating 时使用桌面浮窗
+    widgetPresentation: value.widgetPresentation === 'floating' ? 'floating' : value.widgetPresentation === 'island' ? 'island' : undefined,
     // 浮窗账号自动轮换默认开启；旧配置没有该字段时视为开启，仅显式存了 false 才关闭
     widgetAutoScroll: value.widgetAutoScroll !== false,
     // 本机 CLI 用量默认不启用，首次进入页面后由用户确认开启。
@@ -2949,6 +2953,10 @@ function SettingsDrawer({ variant = 'desktop', accounts, providers, settings, se
   const selectedOrderItems = selectedOrderAccount
     ? resolveAccountWidgetOrderItems(selectedOrderAccount, { cliProvider: isCliProvider(selectedOrderProvider), fallbackKeys: providerFormWindows(selectedOrderProvider) })
     : [];
+  const desktopPlatform = window.quotaDesk?.platform || '';
+  const isMacDesktop = isMacPlatform(desktopPlatform);
+  const widgetPresentation = resolveClientWidgetPresentation(settings, desktopPlatform);
+  const isIslandPresentation = isMacDesktop && widgetPresentation === 'island';
   const categories = [['appearance', '外观'], ['accounts', '账号'], ['monitoring', '监控'], ['data', '数据'], ['system', '系统']];
   const groups = [
     {
@@ -2960,10 +2968,16 @@ function SettingsDrawer({ variant = 'desktop', accounts, providers, settings, se
       </>,
     },
     {
-      id: 'widget', category: 'appearance', title: '浮窗样式与轮换', icon: Monitor,
-      summary: `${settings.widget ? '已开启' : '已关闭'} · 大小 ${Math.round(clampWidgetScale(settings.widgetScale) * 100)}% · 长度 ${Math.round(clampWidgetLength(settings.widgetLength) * 100)}%`,
-      help: <TitleHelp>长度只调整横向宽度（60%–150%）。浮窗按账号的「浮窗额度顺序」展示全部额度窗口（Antigravity 默认 Gemini 池 5h / 7d 在前）；空间不足时会逐级收起：标签先缩成小圆点再隐藏，倒计时按顺序从后往前逐个隐藏，最后才收起靠后的额度。只有一个额度窗口的账号通常不用收起任何内容；名称放不下时会显示省略号，悬停可查看完整内容。</TitleHelp>,
-      content: <section className="drawer-section"><Toggle checked={settings.widget} onChange={(value) => setSettings((old) => ({ ...old, widget: value }))} label="显示桌面浮窗" description="固定在桌面顶层，双击展开主窗口" /><Toggle checked={settings.widgetAutoScroll !== false} onChange={(value) => setSettings((old) => ({ ...old, widgetAutoScroll: value }))} label="自动轮换账号" description="关闭后固定当前账号，滚轮仍可切换" /><Toggle checked={motionAllowed(settings.widgetSwitchAnimation)} onChange={(value) => setSettings((old) => ({ ...old, widgetSwitchAnimation: value }))} label="切换动画" description="切换账号时纵向滚动，方向跟随滚轮" /><label className="size-slider"><span>大小</span><input type="range" min={80} max={300} step={5} value={Math.round(clampWidgetScale(settings.widgetScale) * 100)} onChange={(event) => setSettings((old) => ({ ...old, widgetScale: Number(event.target.value) / 100 }))} /><b>{Math.round(clampWidgetScale(settings.widgetScale) * 100)}%</b></label><label className="size-slider"><span>长度</span><input type="range" min={Math.round(WIDGET_MIN_LENGTH * 100)} max={Math.round(WIDGET_MAX_LENGTH * 100)} step={5} value={Math.round(clampWidgetLength(settings.widgetLength) * 100)} onChange={(event) => setSettings((old) => ({ ...old, widgetLength: Number(event.target.value) / 100 }))} /><b>{Math.round(clampWidgetLength(settings.widgetLength) * 100)}%</b></label><button type="button" className="text-button widget-reset" onClick={() => setSettings((old) => ({ ...old, widgetScale: 0.9, widgetLength: 0.9 }))}>恢复默认大小与长度</button>{selectedOrderAccount && <div className="widget-order-section"><div className="setting-select"><span><b>浮窗额度顺序</b><small>按账号切换并调整展示顺序</small></span><select aria-label="选择要排序额度的账号" value={selectedOrderAccount.id} onChange={(event) => { const nextId = event.target.value; setOrderAccountId(nextId); onFocusWidgetAccount?.(nextId); }}>{widgetOrderCandidates.map((item) => { const itemProvider = providers.find((p) => p.id === item.providerId); const itemCount = resolveAccountWidgetOrderItems(item, { cliProvider: isCliProvider(itemProvider), fallbackKeys: providerFormWindows(itemProvider) }).length; return <option key={item.id} value={item.id}>{item.name}（{itemCount} 个窗口）</option>; })}</select></div><WidgetWindowOrderEditor items={selectedOrderItems} customOrder={selectedOrderAccount.widgetWindowOrder || null} compact onChange={(nextOrder) => { onFocusWidgetAccount?.(selectedOrderAccount.id); onUpdateAccountWidgetOrder?.(selectedOrderAccount.id, nextOrder); }} /></div>}<div className="widget-setting-preview"><div style={{ width: Math.round(WIDGET_BASE_SIZE.width * clampWidgetLength(settings.widgetLength)), maxWidth: '100%', margin: '0 auto' }}>{(() => { const previewAccount = selectedOrderAccount ?? accounts[0]; return <WidgetRow account={previewAccount} provider={providers.find((item) => item.id === previewAccount?.providerId)} compact tagLimit={Number(settings.widgetTagLimit ?? 2)} length={clampWidgetLength(settings.widgetLength)} />; })()}</div></div><button className="primary-button full" onClick={() => { if (selectedOrderAccount) onFocusWidgetAccount?.(selectedOrderAccount.id); setSettings((old) => ({ ...old, widgetPreview: true })); }}><Eye size={15} /> 预览并调整</button></section>,
+      id: 'widget', category: 'appearance', title: isMacDesktop ? '灵动岛与浮窗' : '浮窗样式与轮换', icon: Monitor,
+      summary: isMacDesktop
+        ? (isIslandPresentation
+          ? `${settings.widget ? '已开启' : '已关闭'} · 灵动岛`
+          : `${settings.widget ? '已开启' : '已关闭'} · 桌面浮窗 · 大小 ${Math.round(clampWidgetScale(settings.widgetScale) * 100)}% · 长度 ${Math.round(clampWidgetLength(settings.widgetLength) * 100)}%`)
+        : `${settings.widget ? '已开启' : '已关闭'} · 大小 ${Math.round(clampWidgetScale(settings.widgetScale) * 100)}% · 长度 ${Math.round(clampWidgetLength(settings.widgetLength) * 100)}%`,
+      help: isIslandPresentation
+        ? <TitleHelp>灵动岛常驻屏幕顶部刘海两侧（无刘海屏自动收拢为顶部悬浮胶囊）。收起时展示焦点账号名称与首位额度窗口，滚轮可切换账号；点击灵动岛后展开全部周期明细与全部账号总览，点击外部或按 Esc 收起。</TitleHelp>
+        : <TitleHelp>长度只调整横向宽度（60%–150%）。浮窗按账号的「浮窗额度顺序」展示全部额度窗口（Antigravity 默认 Gemini 池 5h / 7d 在前）；空间不足时会逐级收起：标签先缩成小圆点再隐藏，倒计时按顺序从后往前逐个隐藏，最后才收起靠后的额度。只有一个额度窗口的账号通常不用收起任何内容；名称放不下时会显示省略号，悬停可查看完整内容。</TitleHelp>,
+      content: <section className="drawer-section"><Toggle checked={settings.widget} onChange={(value) => setSettings((old) => ({ ...old, widget: value }))} label={isMacDesktop ? '开启桌面常驻展示' : '显示桌面浮窗'} description={isMacDesktop ? (isIslandPresentation ? '常驻屏幕顶部刘海区，点击展开额度明细' : '固定在桌面顶层，双击展开主窗口') : '固定在桌面顶层，双击展开主窗口'} />{isMacDesktop && <div className="setting-select"><span><b>展现形式</b><small>在顶部灵动岛与桌面浮窗之间切换</small></span><select aria-label="展现形式" value={widgetPresentation} onChange={(event) => { const nextPresentation = event.target.value === 'floating' ? 'floating' : 'island'; setSettings((old) => ({ ...old, widgetPresentation: nextPresentation, widgetPreview: nextPresentation === 'island' ? false : old.widgetPreview })); }}><option value="island">灵动岛（默认）</option><option value="floating">桌面浮窗</option></select></div>}<Toggle checked={settings.widgetAutoScroll !== false} onChange={(value) => setSettings((old) => ({ ...old, widgetAutoScroll: value }))} label="自动轮换账号" description="关闭后固定当前账号，滚轮仍可切换" /><Toggle checked={motionAllowed(settings.widgetSwitchAnimation)} onChange={(value) => setSettings((old) => ({ ...old, widgetSwitchAnimation: value }))} label="切换动画" description="切换账号时纵向滚动，方向跟随滚轮" />{!isIslandPresentation && <><label className="size-slider"><span>大小</span><input type="range" min={80} max={300} step={5} value={Math.round(clampWidgetScale(settings.widgetScale) * 100)} onChange={(event) => setSettings((old) => ({ ...old, widgetScale: Number(event.target.value) / 100 }))} /><b>{Math.round(clampWidgetScale(settings.widgetScale) * 100)}%</b></label><label className="size-slider"><span>长度</span><input type="range" min={Math.round(WIDGET_MIN_LENGTH * 100)} max={Math.round(WIDGET_MAX_LENGTH * 100)} step={5} value={Math.round(clampWidgetLength(settings.widgetLength) * 100)} onChange={(event) => setSettings((old) => ({ ...old, widgetLength: Number(event.target.value) / 100 }))} /><b>{Math.round(clampWidgetLength(settings.widgetLength) * 100)}%</b></label><button type="button" className="text-button widget-reset" onClick={() => setSettings((old) => ({ ...old, widgetScale: 0.9, widgetLength: 0.9 }))}>恢复默认大小与长度</button></>}{selectedOrderAccount && <div className="widget-order-section"><div className="setting-select"><span><b>{isIslandPresentation ? '额度展示顺序' : '浮窗额度顺序'}</b><small>按账号切换并调整展示顺序</small></span><select aria-label="选择要排序额度的账号" value={selectedOrderAccount.id} onChange={(event) => { const nextId = event.target.value; setOrderAccountId(nextId); onFocusWidgetAccount?.(nextId); }}>{widgetOrderCandidates.map((item) => { const itemProvider = providers.find((p) => p.id === item.providerId); const itemCount = resolveAccountWidgetOrderItems(item, { cliProvider: isCliProvider(itemProvider), fallbackKeys: providerFormWindows(itemProvider) }).length; return <option key={item.id} value={item.id}>{item.name}（{itemCount} 个窗口）</option>; })}</select></div><WidgetWindowOrderEditor items={selectedOrderItems} customOrder={selectedOrderAccount.widgetWindowOrder || null} compact onChange={(nextOrder) => { onFocusWidgetAccount?.(selectedOrderAccount.id); onUpdateAccountWidgetOrder?.(selectedOrderAccount.id, nextOrder); }} /></div>}{isIslandPresentation ? <div className="island-setting-preview-wrap">{(() => { const previewAccount = selectedOrderAccount ?? accounts[0]; return <DynamicIslandSettingsPreview account={previewAccount} provider={providers.find((item) => item.id === previewAccount?.providerId)} />; })()}</div> : <><div className="widget-setting-preview"><div style={{ width: Math.round(WIDGET_BASE_SIZE.width * clampWidgetLength(settings.widgetLength)), maxWidth: '100%', margin: '0 auto' }}>{(() => { const previewAccount = selectedOrderAccount ?? accounts[0]; return <WidgetRow account={previewAccount} provider={providers.find((item) => item.id === previewAccount?.providerId)} compact tagLimit={Number(settings.widgetTagLimit ?? 2)} length={clampWidgetLength(settings.widgetLength)} />; })()}</div></div><button className="primary-button full" onClick={() => { if (selectedOrderAccount) onFocusWidgetAccount?.(selectedOrderAccount.id); setSettings((old) => ({ ...old, widgetPreview: true })); }}><Eye size={15} /> 预览并调整</button></>}</section>,
     },
     {
       id: 'accounts', category: 'accounts', title: '账号与凭据', icon: ShieldCheck,
@@ -6491,6 +6505,9 @@ function App() {
   // ref 的变化不会触发重渲染：首次引导的判定 effect 要在数据加载完成时再跑一次，所以同步存一份 state
   const [isHydrated, setIsHydrated] = useState(!bridge);
   const lastSaved = useRef('');
+  // 记录水合后的可见性与展现形式基线：仅在用户实际改动对应设置时触发 IPC，避免水合或轮询重绘误复活托盘隐藏的浮窗/灵动岛
+  const syncedWidgetRef = useRef(null);
+  const syncedPresentationRef = useRef(null);
 
   const serializableState = (next = {}) => ({
     accounts: next.accounts || accounts,
@@ -6514,9 +6531,15 @@ function App() {
       if (state.runtime) setRuntime(state.runtime);
     };
     bridge.loadState().then(async (state) => {
-      if (state) applyState(state);
-      else {
+      if (state) {
+        const loadedSettings = normalizeSettings({ ...state.settings, widgetPreview: false });
+        syncedWidgetRef.current = Boolean(loadedSettings.widget);
+        syncedPresentationRef.current = resolveClientWidgetPresentation(loadedSettings, bridge.platform);
+        applyState(state);
+      } else {
         const initial = serializableState();
+        syncedWidgetRef.current = Boolean(initial.settings.widget);
+        syncedPresentationRef.current = resolveClientWidgetPresentation(initial.settings, bridge.platform);
         lastSaved.current = JSON.stringify(initial);
         await bridge.saveState(initial);
       }
@@ -6541,7 +6564,27 @@ function App() {
 
   useEffect(() => { const timer = setInterval(() => setWidgetIndex((index) => (index + 1) % Math.max(accounts.length, 1)), 6000); return () => clearInterval(timer); }, [accounts.length]);
   useEffect(() => { const timer = setInterval(() => setTick((value) => value + 1), 60_000); return () => clearInterval(timer); }, []);
-  useEffect(() => { if (bridge && hydrated.current) bridge.setWidgetVisible(Boolean(settings.widget)).catch((error) => setDesktopError(error.message)); }, [settings.widget]);
+  const effectiveWidgetPresentation = resolveClientWidgetPresentation(settings, bridge?.platform);
+  useEffect(() => {
+    if (!bridge || !hydrated.current) return;
+    const nextVisible = Boolean(settings.widget);
+    const widgetChanged = syncedWidgetRef.current !== null && syncedWidgetRef.current !== nextVisible;
+    const presentationChanged = isMacPlatform(bridge.platform)
+      && syncedPresentationRef.current !== null
+      && syncedPresentationRef.current !== effectiveWidgetPresentation;
+    syncedWidgetRef.current = nextVisible;
+    syncedPresentationRef.current = effectiveWidgetPresentation;
+    if (presentationChanged && widgetChanged && bridge.setWidgetPresentation) {
+      bridge.setWidgetPresentation(effectiveWidgetPresentation, { visible: nextVisible })
+        .catch((error) => setDesktopError(error.message));
+    } else if (presentationChanged && bridge.setWidgetPresentation) {
+      // 只切展现形式时不强制传 visible，保留用户通过托盘手动隐藏/显示的当前状态
+      bridge.setWidgetPresentation(effectiveWidgetPresentation)
+        .catch((error) => setDesktopError(error.message));
+    } else if (widgetChanged) {
+      bridge.setWidgetVisible(nextVisible).catch((error) => setDesktopError(error.message));
+    }
+  }, [settings.widget, effectiveWidgetPresentation]);
   useEffect(() => { document.documentElement.dataset.theme = settings.theme === 'light' ? 'light' : 'dark'; }, [settings.theme]);
   useEffect(() => { if (bridge && hydrated.current) bridge.setTheme?.(settings.theme === 'light' ? 'light' : 'dark').catch(() => {}); }, [settings.theme]);
   useEffect(() => { if (bridge && hydrated.current) bridge.setWidgetSize?.({ scale: clampWidgetScale(settings.widgetScale), length: clampWidgetLength(settings.widgetLength) }).catch(() => {}); }, [settings.widgetScale, settings.widgetLength]);
@@ -6731,9 +6774,10 @@ function App() {
   };
   const toggleAccountDisabled = (account) => {
     if (account.disabled) { applyAccountDisabled(account, false); return; }
+    const overlayName = effectiveWidgetPresentation === 'island' ? '灵动岛' : '桌面浮窗';
     setConfirmState({
       title: `停用账号「${account.name}」？`,
-      message: '停用后不再巡检该账号，桌面浮窗也不再显示；历史数据完整保留，可随时重新启用。',
+      message: `停用后不再巡检该账号，${overlayName}也不再显示；历史数据完整保留，可随时重新启用。`,
       confirmLabel: '停用',
       action: () => applyAccountDisabled(account, true),
     });
@@ -6936,14 +6980,23 @@ function App() {
 export default App;
 export { HistoryView, ProviderUsageView, SettingsDrawer, SharedSettingsPanel, StatusView, UpcomingRefreshBar };
 
-const widgetMode = new URLSearchParams(window.location.search).get('widget') === '1';
+const searchParams = new URLSearchParams(window.location.search);
+const widgetMode = searchParams.get('widget') === '1';
+const islandMode = searchParams.get('island') === '1';
+if (islandMode) document.documentElement.classList.add('is-island-window');
 const rootElement = document.getElementById('root');
 async function mountApp() {
   // Keep the fixture out of production and never replace the real Electron API.
-  if (import.meta.env.DEV && !window.quotaDesk && new URLSearchParams(window.location.search).get('demo') !== '0') {
+  if (import.meta.env.DEV && !window.quotaDesk && searchParams.get('demo') !== '0') {
     const { installBrowserDemo } = await import('./demo/install.js');
     installBrowserDemo();
   }
-  createRoot(rootElement).render(widgetMode ? <WidgetApp /> : <ErrorBoundary page><App /></ErrorBoundary>);
+  createRoot(rootElement).render(
+    islandMode
+      ? <IslandErrorBoundary><DynamicIslandApp /></IslandErrorBoundary>
+      : widgetMode
+        ? <WidgetApp />
+        : <ErrorBoundary page><App /></ErrorBoundary>,
+  );
 }
 if (rootElement) mountApp();

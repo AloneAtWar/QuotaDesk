@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('quotaDesk', {
   isDesktop: true,
+  platform: process.platform,
   loadState: () => ipcRenderer.invoke('state:load'),
   saveState: (state) => ipcRenderer.invoke('state:save', state),
   saveCredential: (accountId, credential, variables) => ipcRenderer.invoke('credential:save', { accountId, credential, variables }),
@@ -52,6 +53,25 @@ contextBridge.exposeInMainWorld('quotaDesk', {
   setWidgetVisible: (visible) => ipcRenderer.invoke('widget:set-visible', visible),
   getWidgetVisible: () => ipcRenderer.invoke('widget:get-visible'),
   setWidgetSize: (size) => ipcRenderer.invoke('widget:set-size', size),
+  setWidgetPresentation: (presentation, options) => ipcRenderer.invoke('widget:set-presentation', presentation, options),
+  getIslandLayout: () => ipcRenderer.invoke('island:get-layout'),
+  setIslandMousePassthrough: (passthrough) => ipcRenderer.send('island:set-mouse-passthrough', Boolean(passthrough)),
+  setIslandExpanded: (expanded, options) => ipcRenderer.invoke('island:set-expanded', { expanded: Boolean(expanded), pinned: Boolean(options?.pinned) }),
+  onIslandLayout: (callback) => {
+    const listener = (_event, layout) => callback(layout);
+    ipcRenderer.on('island:layout', listener);
+    return () => ipcRenderer.removeListener('island:layout', listener);
+  },
+  onIslandCollapse: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('island:collapse', listener);
+    return () => ipcRenderer.removeListener('island:collapse', listener);
+  },
+  onIslandVisibility: (callback) => {
+    const listener = (_event, visible) => callback(Boolean(visible));
+    ipcRenderer.on('island:visibility', listener);
+    return () => ipcRenderer.removeListener('island:visibility', listener);
+  },
   setTheme: (theme) => ipcRenderer.invoke('app:set-theme', theme),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   scanCcswitchImport: () => ipcRenderer.invoke('import:scan-ccswitch'),

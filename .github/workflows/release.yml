@@ -32,6 +32,10 @@ jobs:
 
       - run: npm ci
 
+      - name: Build macOS notch helper
+        if: runner.os == 'macOS'
+        run: node scripts/build-macos-notch-helper.cjs --strict
+
       - name: Build renderer
         run: npm run build
 

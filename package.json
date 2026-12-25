@@ -21,9 +21,10 @@
     "build": "vite build",
     "preview": "vite preview",
     "desktop": "npm run build && electron .",
-    "dist": "node build/preflight.cjs && npm run build && electron-builder",
+    "dist": "node build/preflight.cjs && node scripts/build-macos-notch-helper.cjs && npm run build && electron-builder",
     "dist:win": "node build/preflight.cjs && npm run build && electron-builder --win",
-    "dist:mac": "node build/preflight.cjs && npm run build && electron-builder --mac",
+    "dist:mac": "node build/preflight.cjs && node scripts/build-macos-notch-helper.cjs && npm run build && electron-builder --mac",
+    "build:mac-helper": "node scripts/build-macos-notch-helper.cjs",
     "dist:linux": "node build/preflight.cjs && npm run build && electron-builder --linux",
     "dist:test": "node build/preflight.cjs --out release-test/build && npm run build && electron-builder --win portable --publish never --config build/dist-test-config.cjs"
   },
@@ -75,7 +76,16 @@
         "zip"
       ],
       "icon": "build/icon.png",
-      "category": "public.app-category.utilities"
+      "category": "public.app-category.utilities",
+      "extraResources": [
+        {
+          "from": "build/macos",
+          "to": "macos",
+          "filter": [
+            "notch-helper"
+          ]
+        }
+      ]
     },
     "linux": {
       "target": [

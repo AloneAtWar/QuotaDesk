@@ -86,6 +86,7 @@ const { startCodexBrowserLogin, startCodexDeviceLogin } = require('./codex-login
 const { startClaudeCliLogin, sweepStaleClaudeLoginDirs } = require('./claude-cli-login.cjs');
 const { startGrokDeviceLogin } = require('./grok-login.cjs');
 const { startGrokBotLogin } = require('./grokbot-login.cjs');
+const { resolveWidgetPresentation, createDynamicIslandController } = require('./dynamic-island.cjs');
 // Antigravity 独立登录（agy acp --login）会话：key → { url, finish, cancel, auth?, display?, fingerprint?, createdAt }
 const antigravityPendingLogins = new Map();
 // Codex 独立登录（浏览器 PKCE / 设备码）会话：key → { mode, url?, verificationUri?, userCode?, poll, submitCallback?, getAuth, cancel, cancelSync, auth?, createdAt }
@@ -168,6 +169,9 @@ startupLog(`boot v${app.getVersion()} electron=${process.versions.electron} chro
 
 let mainWindow;
 let widgetWindow;
+let dynamicIsland = null;
+let widgetPresentationOverride = null;
+let widgetPresentationUpdatedAt = 0;
 let tray;
 let store;
 let cliUsage;
@@ -388,9 +392,11 @@ const normalizeReleaseNotes = (notes) => Array.isArray(notes)
   ? notes.map((item) => htmlToText(String(item?.note || ''))).filter(Boolean).join('\n\n')
   : htmlToText(typeof notes === 'string' ? notes : '');
 
+const allRenderWindows = () => [mainWindow, widgetWindow, dynamicIsland?.getWindow?.()].filter(Boolean);
+
 const sendUpdateStatus = (patch) => {
   updateStatus = { ...updateStatus, ...patch };
-  for (const window of [mainWindow, widgetWindow]) {
+  for (const window of allRenderWindows()) {
     if (window && !window.isDestroyed()) window.webContents.send('update:status', updateStatus);
   }
 };
@@ -644,7 +650,7 @@ async function resolveAgyProxyConfig(probeUrl = 'https://daily-cloudcode-pa.goog
 }
 
 const sendState = (state) => {
-  for (const window of [mainWindow, widgetWindow]) {
+  for (const window of allRenderWindows()) {
     if (window && !window.isDestroyed()) window.webContents.send('state:updated', { ...state, runtime: runtimeStatus() });
   }
 };
@@ -1939,9 +1945,40 @@ function createMainWindow() {
 // 均不再真正生效，必须显式给非默认级别（'screen-saver'，Windows 上同为 HWND_TOPMOST）。
 // 另外浮窗经 hide() 后再显示、Win+D 显示桌面等场景也可能丢失置顶，展示后统一补一次。
 function ensureWidgetOnTop() {
-  if (!widgetWindow || widgetWindow.isDestroyed() || !widgetWindow.isVisible()) return;
-  widgetWindow.setAlwaysOnTop(true, 'screen-saver');
-  widgetWindow.moveTop();
+  if (widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible()) {
+    widgetWindow.setAlwaysOnTop(true, 'screen-saver');
+    widgetWindow.moveTop();
+  }
+  dynamicIsland?.ensureOnTop();
+}
+
+function currentWidgetPresentation(settingsOverride) {
+  if (process.platform !== 'darwin') return 'floating';
+  if (settingsOverride !== undefined) return resolveWidgetPresentation(settingsOverride, process.platform);
+  if (widgetPresentationOverride) return resolveWidgetPresentation({ widgetPresentation: widgetPresentationOverride }, process.platform);
+  return resolveWidgetPresentation(store?.loadState()?.settings, process.platform);
+}
+
+function getDynamicIsland() {
+  if (!dynamicIsland) {
+    dynamicIsland = createDynamicIslandController({
+      BrowserWindow,
+      screen,
+      app,
+      preloadPath,
+      loadAppPage,
+      enableDevToolsShortcut,
+      buildTrayMenu,
+      projectRoot: path.resolve(__dirname, '..'),
+      log: startupLog,
+    });
+  }
+  return dynamicIsland;
+}
+
+function isOverlayVisible() {
+  if (currentWidgetPresentation() === 'island') return Boolean(dynamicIsland?.isVisible());
+  return Boolean(widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible());
 }
 
 function createWidgetWindow() {
@@ -1993,10 +2030,57 @@ function applyTheme(theme) {
   return true;
 }
 
-function setWidgetVisible(visible) {
-  if (!widgetWindow || widgetWindow.isDestroyed()) { if (visible) createWidgetWindow(); return visible; }
-  if (visible) { widgetWindow.showInactive(); ensureWidgetOnTop(); } else widgetWindow.hide();
-  return visible;
+async function setWidgetVisible(visible, { presentation } = {}) {
+  const show = Boolean(visible);
+  const mode = presentation ? resolveWidgetPresentation({ widgetPresentation: presentation }, process.platform) : currentWidgetPresentation();
+  if (!show) {
+    if (widgetWindow && !widgetWindow.isDestroyed()) widgetWindow.hide();
+    dynamicIsland?.hide();
+    refreshTray();
+    return false;
+  }
+  if (mode === 'island') {
+    if (widgetWindow && !widgetWindow.isDestroyed()) widgetWindow.hide();
+    await getDynamicIsland().show();
+    refreshTray();
+    return true;
+  }
+  dynamicIsland?.hide();
+  if (!widgetWindow || widgetWindow.isDestroyed()) createWidgetWindow();
+  else { widgetWindow.showInactive(); ensureWidgetOnTop(); }
+  refreshTray();
+  return true;
+}
+
+function anyOverlayVisible() {
+  return Boolean(
+    dynamicIsland?.isVisible()
+    || (widgetWindow && !widgetWindow.isDestroyed() && widgetWindow.isVisible()),
+  );
+}
+
+async function setWidgetPresentation(presentation, options = {}) {
+  const nextMode = resolveWidgetPresentation({ widgetPresentation: presentation }, process.platform);
+  if (process.platform !== 'darwin') return 'floating';
+  const wasVisible = anyOverlayVisible();
+  widgetPresentationOverride = nextMode;
+  widgetPresentationUpdatedAt = Date.now();
+  // 立刻将展现形式落盘，避免 250ms 防抖窗口内被后台 pollState 或快速退出覆盖回旧值
+  const currentState = store?.loadState();
+  if (currentState) {
+    const nextSettings = { ...(currentState.settings || {}), widgetPresentation: nextMode };
+    if (typeof options?.visible === 'boolean') nextSettings.widget = options.visible;
+    store.saveState(cleanState({ ...currentState, settings: nextSettings }));
+  }
+  const shouldShow = typeof options?.visible === 'boolean' ? options.visible : wasVisible;
+  if (shouldShow) {
+    await setWidgetVisible(true, { presentation: nextMode });
+  } else {
+    if (widgetWindow && !widgetWindow.isDestroyed()) widgetWindow.hide();
+    dynamicIsland?.hide();
+    refreshTray();
+  }
+  return nextMode;
 }
 
 function createTrayIcon() {
@@ -2016,10 +2100,11 @@ function loadAppIcon() {
 
 function buildTrayMenu() {
   const autoUpdate = store?.loadState()?.settings?.autoUpdate !== false;
+  const overlayLabel = currentWidgetPresentation() === 'island' ? '显示 / 隐藏灵动岛' : '显示 / 隐藏浮窗';
   return Menu.buildFromTemplate([
     { label: '打开 Quota Desk', click: () => showMainWindow() },
     { label: '立即刷新额度', click: () => pollState().catch(() => {}) },
-    { label: '显示 / 隐藏浮窗', click: () => setWidgetVisible(!widgetWindow?.isVisible()) },
+    { label: overlayLabel, click: () => { setWidgetVisible(!isOverlayVisible()).catch(() => {}); } },
     { type: 'separator' },
     { label: '开机自启', type: 'checkbox', checked: getAutoLaunch(), click: (item) => { setAutoLaunch(item.checked); refreshTray(); } },
     { label: '自动检查更新', type: 'checkbox', checked: autoUpdate, click: (item) => setAutoUpdateEnabled(item.checked) },
@@ -2091,7 +2176,18 @@ function registerIpc() {
     // 记录保存前的开关状态：只在“自动检查更新”从关闭切换为开启时补一次立即检查，避免每次保存设置都请求 GitHub
     const previous = migrateState(store.loadState());
     const autoUpdateWasDisabled = previous?.settings?.autoUpdate === false;
-    const saved = store.saveState(cleanState(mergeMainOwnedUsageConnections(state, previous)));
+    const mergedState = mergeMainOwnedUsageConnections(state, previous);
+    // 防止在 250ms 防抖窗口内到达的旧 state:save 快照把刚切换的灵动岛展现形式冲回旧值
+    const normalizedForSave = (
+      process.platform === 'darwin'
+      && widgetPresentationOverride
+      && Date.now() - widgetPresentationUpdatedAt < 350
+      && resolveWidgetPresentation(mergedState?.settings, process.platform) !== widgetPresentationOverride
+    )
+      ? { ...mergedState, settings: { ...(mergedState?.settings || {}), widgetPresentation: widgetPresentationOverride } }
+      : mergedState;
+    const saved = store.saveState(cleanState(normalizedForSave));
+    widgetPresentationOverride = resolveWidgetPresentation(saved?.settings, process.platform);
     // 本机用量后台增量跟随设置开关启停
     cliUsage?.applySettings(saved?.settings);
     const savedIds = new Set((saved.accounts || []).map((account) => account.id));
@@ -2434,7 +2530,11 @@ function registerIpc() {
     }
   });
   ipcMain.handle('widget:set-visible', (_event, visible) => setWidgetVisible(Boolean(visible)));
-  ipcMain.handle('widget:get-visible', () => Boolean(widgetWindow?.isVisible()));
+  ipcMain.handle('widget:get-visible', () => isOverlayVisible());
+  ipcMain.handle('widget:set-presentation', (_event, presentation, options) => setWidgetPresentation(presentation, options));
+  ipcMain.handle('island:get-layout', () => (process.platform === 'darwin' ? getDynamicIsland().getLayout() : null));
+  ipcMain.on('island:set-mouse-passthrough', (_event, passthrough) => { dynamicIsland?.applyPassthrough(Boolean(passthrough), { fromRenderer: true }); });
+  ipcMain.handle('island:set-expanded', (_event, payload) => dynamicIsland?.setExpandedState(payload) || { expanded: false, pinned: false });
   ipcMain.handle('window:open-main', () => { showMainWindow(); return true; });
   // Electron 43 默认级别的 setAlwaysOnTop 不生效，置顶/取消固定都要显式传级别（见 ensureWidgetOnTop 注释）
   ipcMain.handle('window:toggle-pin', () => { if (!mainWindow) return false; const next = !mainWindow.isAlwaysOnTop(); mainWindow.setAlwaysOnTop(next, 'screen-saver'); if (next) ensureWidgetOnTop(); return next; });
@@ -3783,7 +3883,10 @@ if (!app.requestSingleInstanceLock()) {
     for (const notice of store.consumeRecoveryNotices()) console.warn(`[storage] ${notice}`);
     cliUsage?.applySettings(state?.settings);
     usageSync.start();
-    if (state?.settings?.widget !== false) createWidgetWindow();
+    if (state?.settings?.widget !== false) {
+      setWidgetVisible(true, { presentation: currentWidgetPresentation(state?.settings) })
+        .catch((error) => startupLog('ready: 常驻展示启动失败', String(error)));
+    }
     createTray();
     schedulePolling();
     await startRemoteView();
@@ -3799,6 +3902,7 @@ if (!app.requestSingleInstanceLock()) {
 app.on('before-quit', () => {
   quitting = true;
   startupLog('quit: before-quit');
+  dynamicIsland?.destroy();
   remoteViewServer?.close();
   discoveryResponder?.close();
   if (pollTimer) clearInterval(pollTimer);

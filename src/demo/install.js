@@ -5,5 +5,8 @@ import { accountCountSnapshot } from './account-scenarios.js';
 export function installBrowserDemo() {
   if (window.quotaDesk) return;
   const query = new URLSearchParams(window.location.search);
-  window.quotaDesk = createDemoBridge(accountCountSnapshot(snapshot, query.get('demoAccounts')), { theme: query.get('theme') === 'light' ? 'light' : 'dark' });
+  window.quotaDesk = createDemoBridge(accountCountSnapshot(snapshot, query.get('demoAccounts')), {
+    theme: query.get('theme') === 'light' ? 'light' : 'dark',
+    platform: query.get('platform') || 'win32',
+  });
 }

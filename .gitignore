@@ -9,6 +9,7 @@ work/
 release-new/
 release-r2/
 build-cache/
+build/macos/
 android/.gradle/
 android/local.properties
 android/**/build/
