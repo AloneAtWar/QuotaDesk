@@ -42,7 +42,7 @@ export default function LocalUsageModelBreakdown({ report, loading, error, range
       </span>
       {canMergeModels && <MergeSameModelsToggle checked={mergeSameModels} onChange={onToggleMerge} />}
       {fixedRangeLabel
-        ? <span className="local-cli-range-select fixed" title="已按所选周期统计该期间的全部用量">{fixedRangeLabel}</span>
+        ? <span className="local-cli-range-select fixed" title="已按所选期间统计该期间的全部用量">{fixedRangeLabel}</span>
         : <RangeSelect value={rangeValue} options={BASE_RANGES} onChange={onRangeChange} ariaLabel="模型统计周期" />}
     </div>
     <div className="local-cli-model-table">

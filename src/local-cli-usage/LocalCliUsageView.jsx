@@ -12,8 +12,9 @@ import LocalUsageModelBreakdown from './LocalUsageModelBreakdown';
 import ModelFilterSelect from './ModelFilterSelect';
 import { TransientToast, useTransientToast } from '../transient-toast';
 import {
-  formatLocalDateTime, localDateStringOf, localTimeZone, canMergeModelsFor, toModelFilterKey,
+  formatLocalDateTime, localTimeZone, canMergeModelsFor, toModelFilterKey,
 } from './local-cli-usage-format';
+import { resolvePeriodDateBounds } from '../history-period';
 
 const RELATED_MODELS_HELP = '按最后一个 / 后的模型名合并统计。模型匹配无法区分具体账号。';
 
@@ -36,15 +37,9 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
   // 周期过滤:{ fromMs, toMs, label };非法区间视为没有
   const period = periodFilter && Number.isFinite(periodFilter.fromMs) && Number.isFinite(periodFilter.toMs) && periodFilter.fromMs < periodFilter.toMs
     ? periodFilter : null;
-  // 周期 → 日期区间(热力图按天聚合,取周期覆盖的本地日期,含两端);
-  // 同时带上精确毫秒边界,让期间累计与模型拆分(between)同口径,整天换算不吞周期外的用量
-  const periodQuery = useMemo(() => {
-    if (!period) return null;
-    const startDate = localDateStringOf(period.fromMs);
-    const endDate = localDateStringOf(Math.min(period.toMs, Date.now()));
-    if (!startDate || !endDate || startDate > endDate) return null;
-    return { startDate, endDate, fromMs: period.fromMs, toMs: period.toMs };
-  }, [period]);
+  // 期间 → 日期区间(热力图按天聚合,取期间覆盖的本地日期,含两端);
+  // 同时带上精确毫秒边界,让期间累计与模型拆分(between)同口径,整天换算不吞期间外的用量
+  const periodQuery = useMemo(() => resolvePeriodDateBounds(period), [period]);
   const {
     sources: sourcesBlock, summary: summaryBlock, dayModels: dayModelsBlock, rangeModels: rangeModelsBlock, scanning,
     refreshSources, refreshSummary, refreshDayModels, refreshRangeModels, scan,
@@ -109,16 +104,16 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
   }, [refreshDayModels, timezone, queryModelRules, queryExcludedModels, sourceId]);
 
   const loadRangeModels = useCallback((agent, value, merge, excluded = queryExcludedModels) => {
-    // 周期模式下模型拆分固定为该周期(界面不再提供周期选择),含头不含尾
-    const scope = period
-      ? { kind: 'between', fromMs: period.fromMs, toMs: period.toMs }
+    // 期间模式下模型拆分固定为该期间(界面不再提供周期选择),含头不含尾
+    const scope = periodQuery
+      ? { kind: 'between', fromMs: periodQuery.fromMs, toMs: periodQuery.toMs }
       : { kind: 'range', days: typeof value === 'number' ? value : 30 };
     refreshRangeModels({
       agent, mergeSameModels: merge && agent === 'all', scope, timezone, sourceId,
       ...(queryModelRules ? { modelRules: queryModelRules } : {}),
       ...(excluded?.length ? { excludedModels: excluded } : {}),
     });
-  }, [refreshRangeModels, timezone, queryModelRules, queryExcludedModels, sourceId, period]);
+  }, [refreshRangeModels, timezone, queryModelRules, queryExcludedModels, sourceId, periodQuery]);
 
   // 进入页面:并行读 sources 与缓存 summary;已启用时后台轻量增量,完成后刷新
   useEffect(() => {

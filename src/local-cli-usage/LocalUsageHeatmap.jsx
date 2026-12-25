@@ -156,7 +156,7 @@ export default function LocalUsageHeatmap({ summary, selectedDate, onSelectDate,
     {!!stats.length && <div className="provider-usage-summary local-cli-stats" ref={resizable ? statsResize.targetRef : undefined} style={resizable && statsResize.height !== null ? { height: `${Math.max(statsResize.height, statsBounds.min)}px` } : undefined}>{stats}</div>}
     {resizable && !!stats.length && <ResizeHandle handleProps={statsResize.handleProps} label="统计卡条" />}
     <div className="provider-heatmap-head">
-      <span className="provider-heatmap-title">{periodMode ? '周期内本机使用热力图' : '近 1 年本机使用热力图'}</span>
+      <span className="provider-heatmap-title">{periodMode ? '所选期间本机使用热力图' : '近 1 年本机使用热力图'}</span>
       <div className="provider-heatmap-legend" aria-hidden="true" title="颜色深浅按当前筛选范围强度缩放,悬停方格显示准确 Token">
         <span>较少</span>{[0, 1, 2, 3, 4].map((level) => <i key={level} className={`provider-heatmap-cell level-${level}`} />)}<span>较多</span>
       </div>

@@ -271,10 +271,15 @@ function handleCliUsage({ pathname, url, request, response, cliUsage }) {
   if (pathname === '/api/cli-usage/summary') {
     let query;
     try {
+      const fromMsRaw = url.searchParams.get('fromMs');
+      const toMsRaw = url.searchParams.get('toMs');
       query = CliUsageService.normalizeSummaryQuery({
         agent: url.searchParams.get('agent') || 'all',
         timezone: url.searchParams.get('timezone') || '',
+        startDate: url.searchParams.get('startDate'),
         endDate: url.searchParams.get('endDate'),
+        fromMs: fromMsRaw != null ? Number(fromMsRaw) : null,
+        toMs: toMsRaw != null ? Number(toMsRaw) : null,
         modelRules: parseModelRulesParam(url),
         excludedModels: parseExcludedModelsParam(url),
       });
@@ -285,11 +290,18 @@ function handleCliUsage({ pathname, url, request, response, cliUsage }) {
     const kind = url.searchParams.get('kind');
     let query;
     try {
+      const scope = kind === 'day'
+        ? { kind, date: url.searchParams.get('date') }
+        : kind === 'range'
+          ? { kind, days: url.searchParams.get('days') }
+          : kind === 'between'
+            ? { kind, fromMs: Number(url.searchParams.get('fromMs')), toMs: Number(url.searchParams.get('toMs')) }
+            : null;
       query = CliUsageService.normalizeModelsQuery({
         agent: url.searchParams.get('agent') || 'all',
         timezone: url.searchParams.get('timezone') || '',
         mergeSameModels: url.searchParams.get('merge') !== 'false',
-        scope: kind === 'day' ? { kind, date: url.searchParams.get('date') } : kind === 'range' ? { kind, days: url.searchParams.get('days') } : null,
+        scope,
         modelRules: parseModelRulesParam(url),
         excludedModels: parseExcludedModelsParam(url),
       });

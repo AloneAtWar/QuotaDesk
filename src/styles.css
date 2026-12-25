@@ -1190,12 +1190,79 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
 .local-cli-source-chip b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
 .local-cli-source-chip button { flex: 0 0 auto; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px; color: inherit; background: transparent; cursor: pointer; }
 .local-cli-source-chip button:hover { background: var(--green-deep); color: var(--surface-2); }
-/* 账号详情头的周期过滤 chip:从浪费视图「查看期间本机消耗」进入时标注当前周期,× 恢复全部 */
-.history-period-chip { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 5px; max-width: 220px; padding: 4px 5px 4px 8px; border: 1px solid var(--line-inner); border-radius: 8px; background: var(--green-bg); color: var(--green-deep); font-size: 10px; }
-.history-period-chip > svg { flex: 0 0 auto; }
-.history-period-chip b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-.history-period-chip button { flex: 0 0 auto; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px; color: inherit; background: transparent; cursor: pointer; }
-.history-period-chip button:hover { background: var(--green-deep); color: var(--surface-2); }
+/* 账号详情头的统一时间范围选择器：未选定时仅一个小图标按钮；选定后（自定义或浪费查看期间）展开为可点击修改的绿色 chip */
+.history-period-picker { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; }
+.history-period-trigger { flex: 0 0 auto; width: 26px; height: 26px; display: inline-grid; place-items: center; padding: 0; border: 1px solid var(--line); border-radius: 8px; color: var(--ink-soft); background: var(--control); cursor: pointer; transition: color var(--dur-fast) ease, border-color var(--dur-fast) ease, background-color var(--dur-fast) ease; }
+.history-period-trigger:hover { color: var(--ink); border-color: var(--hover-border); background: var(--control-2); }
+.history-period-trigger.open { color: var(--green-deep); border-color: var(--focus-border); background: var(--green-bg); }
+.history-period-trigger:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; }
+.history-period-chip { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; max-width: 232px; border: 1px solid var(--green-line); border-radius: 8px; background: var(--green-bg); color: var(--green-deep); font-size: 10px; overflow: hidden; transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease; }
+.history-period-chip.open { border-color: var(--focus-border); box-shadow: 0 0 0 2px var(--focus-ring); }
+.history-period-chip-main { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 5px; padding: 4px 5px 4px 8px; border: 0; background: transparent; color: inherit; font-size: inherit; cursor: pointer; transition: background-color var(--dur-fast) ease; }
+.history-period-chip-main:hover { background: color-mix(in srgb, var(--green) 14%, transparent); }
+.history-period-chip-main:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; }
+.history-period-chip-main > svg { flex: 0 0 auto; }
+.history-period-chip-main b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
+.history-period-chip-clear { flex: 0 0 auto; display: grid; place-items: center; width: 18px; height: 18px; margin: 0 3px 0 1px; padding: 0; border: 0; border-radius: 5px; color: inherit; background: transparent; cursor: pointer; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease; }
+.history-period-chip-clear:hover { background: var(--green-deep); color: var(--surface-2); }
+.history-period-chip-clear:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 1px; }
+
+/* 时间范围选择浮层：portal 挂在 body，单行起止 + 固定 6 周日历高度，切月与改时间均不跳动 */
+.history-period-popover { z-index: 75; display: flex; flex-direction: column; border: 1px solid var(--line-strong); border-radius: 12px; background: color-mix(in srgb, var(--surface) 97%, transparent); box-shadow: inset 0 1px 0 var(--edge-hi), var(--shadow-pop); backdrop-filter: blur(18px) saturate(150%); -webkit-backdrop-filter: blur(18px) saturate(150%); overflow: hidden; animation: rise-in .16s var(--ease-out); }
+.history-period-popover-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 11px 13px 6px; display: grid; gap: 10px; }
+.history-period-range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 5px; height: 30px; }
+.history-period-arrow { color: var(--faint); font-size: 10.5px; line-height: 1; }
+.history-period-endpoint { min-width: 0; height: 30px; display: flex; align-items: center; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); overflow: hidden; transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease; }
+.history-period-endpoint:hover { border-color: var(--hover-border); }
+.history-period-endpoint.filled { border-color: var(--line-strong); }
+.history-period-endpoint.waiting { border-color: var(--focus-border); background: color-mix(in srgb, var(--green-bg) 45%, var(--surface-2)); }
+.history-period-endpoint:focus-within { border-color: var(--focus-border); box-shadow: 0 0 0 2px var(--focus-ring); }
+.history-period-date { flex: 1 1 auto; min-width: 0; height: 100%; display: inline-flex; align-items: center; justify-content: center; padding: 0 4px; border: 0; border-right: 1px solid var(--line-inner); background: transparent; color: var(--faint); font-family: 'DM Mono', 'Noto Sans SC', monospace; font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+.history-period-endpoint.filled .history-period-date { color: var(--ink); }
+.history-period-endpoint.waiting .history-period-date { color: var(--green-deep); }
+.history-period-time { flex: 0 0 45px; width: 45px; height: 100%; padding: 0 3px; border: 0; background: transparent; color: var(--faint); font-family: 'DM Mono', monospace; font-size: 10.5px; font-variant-numeric: tabular-nums; text-align: center; outline: 0; transition: color var(--dur-fast) ease, background-color var(--dur-fast) ease; }
+.history-period-time::-webkit-calendar-picker-indicator { display: none; }
+.history-period-time::-webkit-datetime-edit, .history-period-time::-webkit-datetime-edit-fields-wrapper { padding: 0; text-align: center; }
+.history-period-endpoint.precise .history-period-time { color: var(--green-deep); background: color-mix(in srgb, var(--green-bg) 48%, transparent); }
+.history-period-time:focus { color: var(--ink); background: var(--control); }
+.history-period-cal { display: grid; gap: 3px; padding: 0 3px; }
+.history-period-cal-nav { display: flex; align-items: center; justify-content: space-between; height: 26px; }
+.history-period-cal-nav > button:not(.history-period-cal-title) { width: 26px; height: 26px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; color: var(--ink-soft); background: transparent; cursor: pointer; }
+.history-period-cal-nav > button:not(.history-period-cal-title):hover:not(:disabled) { color: var(--ink); background: var(--surface-3); }
+.history-period-cal-nav > button:not(.history-period-cal-title):disabled { opacity: .28; cursor: default; }
+.history-period-cal-title { border: 0; padding: 2px 8px; border-radius: 6px; background: transparent; color: var(--ink); font-size: 11.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.history-period-cal-title:not(:disabled):hover { background: var(--surface-3); }
+.history-period-cal-title:disabled { cursor: default; }
+.history-period-cal-weekdays { display: grid; grid-template-columns: repeat(7, 1fr); height: 20px; align-items: center; text-align: center; color: var(--faint); font-size: 10px; font-weight: 600; }
+/* 固定预留 6 行高度且格子接近方正：切月不跳动，视觉不再横向拉扁 */
+.history-period-cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); grid-template-rows: repeat(6, 28px); row-gap: 2px; }
+.history-period-day-blank { height: 28px; }
+.history-period-day { position: relative; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--ink-soft); font-family: 'DM Mono', monospace; font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer; transition: background-color var(--dur-fast) ease, color var(--dur-fast) ease; }
+.history-period-day:hover:not(:disabled):not(.range-start):not(.range-end) { background: var(--surface-3); color: var(--ink); }
+.history-period-day:focus-visible { outline: 2px solid var(--focus-border); outline-offset: -2px; z-index: 1; }
+.history-period-day.future { color: var(--faint); opacity: .24; cursor: not-allowed; }
+.history-period-day.today::after { content: ''; position: absolute; left: 50%; bottom: 3px; width: 3.5px; height: 3.5px; border-radius: 50%; transform: translateX(-50%); background: var(--green); }
+.history-period-day.in-range { border-radius: 0; background: var(--green-bg); color: var(--green-deep); opacity: 1; }
+.history-period-day.preview-range { border-radius: 0; background: color-mix(in srgb, var(--green-bg) 72%, transparent); color: var(--green-deep); opacity: 1; }
+.history-period-day.in-range:nth-child(7n + 1), .history-period-day.preview-range:nth-child(7n + 1) { border-top-left-radius: 7px; border-bottom-left-radius: 7px; }
+.history-period-day.in-range:nth-child(7n), .history-period-day.preview-range:nth-child(7n) { border-top-right-radius: 7px; border-bottom-right-radius: 7px; }
+.history-period-day.range-start, .history-period-day.range-end { background: var(--green); color: #0f1a15; font-weight: 700; opacity: 1; }
+:root[data-theme='light'] .history-period-day.range-start, :root[data-theme='light'] .history-period-day.range-end { color: #ffffff; }
+.history-period-day.range-start { border-radius: 7px 0 0 7px; }
+.history-period-day.range-end { border-radius: 0 7px 7px 0; }
+.history-period-day.range-start.range-end,
+.history-period-day.range-start:nth-child(7n),
+.history-period-day.range-end:nth-child(7n + 1) { border-radius: 7px; }
+.history-period-day.range-start.today::after, .history-period-day.range-end.today::after { background: currentColor; opacity: .75; }
+.history-period-popover-foot { flex: 0 0 40px; height: 40px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 13px; border-top: 1px solid var(--line-inner); }
+.history-period-foot-info { min-width: 0; color: var(--faint); font-size: 10.5px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.history-period-foot-info.error { color: var(--coral-deep); }
+.history-period-foot-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; }
+.history-period-clear { padding: 3px 5px; font-size: 10.5px; }
+.history-period-popover-foot .primary-button { height: 26px; padding: 0 13px; font-size: 10.5px; border-radius: 7px; }
+.history-period-popover-foot .primary-button:disabled { opacity: .4; cursor: not-allowed; }
+@media (min-width: 1500px) { .history-period-trigger { width: 30px; height: 30px; } }
+@media (prefers-reduced-motion: reduce) { .history-period-popover { animation: none; } }
 /* 模型拆分固定周期标签:周期视图下不再提供周期选择 */
 .local-cli-range-select.fixed { display: inline-flex; align-items: center; gap: 4px; cursor: default; opacity: .9; }
 /* 浪费视图右键 / 长按周期柱的菜单 */

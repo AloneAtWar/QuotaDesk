@@ -330,6 +330,10 @@ function App() {
       const params = new URLSearchParams({
         agent: query?.agent || 'all',
         timezone: query?.timezone || '',
+        ...(query?.startDate ? { startDate: query.startDate } : {}),
+        ...(query?.endDate ? { endDate: query.endDate } : {}),
+        ...(Number.isFinite(query?.fromMs) ? { fromMs: String(query.fromMs) } : {}),
+        ...(Number.isFinite(query?.toMs) ? { toMs: String(query.toMs) } : {}),
         ...(query?.modelRules ? { modelRules: JSON.stringify(query.modelRules) } : {}),
         ...(query?.excludedModels?.length ? { excludedModels: JSON.stringify(query.excludedModels) } : {}),
       });
@@ -337,12 +341,17 @@ function App() {
     },
     getLocalCliUsageModels: (query) => {
       if (isDemo) return Promise.resolve({ models: [] });
+      const kind = query?.scope?.kind === 'range' ? 'range' : query?.scope?.kind === 'between' ? 'between' : 'day';
       const params = new URLSearchParams({
         agent: query?.agent || 'all',
         timezone: query?.timezone || '',
         merge: query?.mergeSameModels === false ? 'false' : 'true',
-        kind: query?.scope?.kind === 'range' ? 'range' : 'day',
-        ...(query?.scope?.kind === 'range' ? { days: String(query.scope.days ?? 30) } : { date: query?.scope?.date || '' }),
+        kind,
+        ...(kind === 'range'
+          ? { days: String(query.scope.days ?? 30) }
+          : kind === 'between'
+            ? { fromMs: String(query.scope.fromMs), toMs: String(query.scope.toMs) }
+            : { date: query?.scope?.date || '' }),
         ...(query?.modelRules ? { modelRules: JSON.stringify(query.modelRules) } : {}),
         ...(query?.excludedModels?.length ? { excludedModels: JSON.stringify(query.excludedModels) } : {}),
       });

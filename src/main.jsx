@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { createRoot } from 'react-dom/client';
 import { createPortal, flushSync } from 'react-dom';
 import {
-  AppWindow, AlertCircle, ArrowDown, ArrowUp, Bell, BellOff, CalendarDays, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft, ChevronRight, CircleGauge, CircleStop, Clock3, Cloud, Copy, Database, Download, Eye, ExternalLink, Globe, GripVertical, HelpCircle, History, LayoutGrid,
+  AppWindow, AlertCircle, ArrowDown, ArrowUp, Bell, BellOff, ChartNoAxesCombined, Check, ChevronDown, ChevronLeft, ChevronRight, CircleGauge, CircleStop, Clock3, Cloud, Copy, Database, Download, Eye, ExternalLink, Globe, GripVertical, HelpCircle, History, LayoutGrid,
   Ellipsis, Flame, KeyRound, Monitor, Play, Plus, Power, RefreshCw, RotateCcw, Rows3, Settings2, ShieldCheck, SlidersHorizontal, Square, Bot,
   Pencil, Pin, QrCode, Sparkles, SquareTerminal, SunMoon, Tag, Trash2, TrendingUp, Trophy, UploadCloud, X, Zap, Bug,
 } from 'lucide-react';
@@ -11,7 +11,8 @@ import { adapterDefinitions } from './adapters';
 import { newApiTemplateScript } from './newapi-template';
 import { computeUsageStreaks, formatProviderUsageCost, formatProviderUsageSummaryTokens } from './provider-usage-format';
 import LocalCliUsageView from './local-cli-usage/LocalCliUsageView';
-import { localDateStringOf } from './local-cli-usage/local-cli-usage-format';
+import HistoryPeriodPicker from './history-period-picker';
+import { formatExactPeriodLabel, resolvePeriodDateBounds } from './history-period';
 import UsageArchivesSettings from './local-cli-usage/UsageArchivesSettings';
 import WebDavSyncSettings from './local-cli-usage/WebDavSyncSettings';
 import { computeHeatmapCells, useHeatmapPan } from './heatmap-pan';
@@ -1070,13 +1071,17 @@ function UsageChart({ points, hiddenKeys = [], rangeKey = '1d', onRangeKeyChange
       breakGapMs: Math.max(medianGap * 2, 10 * 60_000),
     };
   }, [points]);
-  const rangeMs = RANGE_PRESETS.find((item) => item.id === rangeKey)?.ms;
-  // 有自定义窗口（滚轮 / 平移）时用它；否则按当前档位贴到最新一端
+  const rangeMs = fixedRangeLabel ? null : RANGE_PRESETS.find((item) => item.id === rangeKey)?.ms;
+  // 有自定义窗口（滚轮 / 平移）时用它；否则按当前档位贴到最新一端（固定期间过滤下展示整段）
   const shown = view ?? presetView(rangeMs, fullStart, fullEnd);
   const applyView = (next) => {
     setView(next);
-    onRangeKeyChange?.(matchRangeKey(next, fullStart, fullEnd));
+    if (!fixedRangeLabel) onRangeKeyChange?.(matchRangeKey(next, fullStart, fullEnd));
   };
+  // 切换外部期间过滤时重置缩放窗口，避免停留在上一段期间的坐标上
+  useEffect(() => {
+    setView(null);
+  }, [fixedRangeLabel, fullStart, fullEnd]);
   // 滚轮与触屏双指共用的缩放：以锚点（ratio 对应的时刻）为中心收缩/放大时间窗口
   const zoomAt = (ratio, factor) => {
     const fullSpan = Math.max(1, fullEnd - fullStart);
@@ -1090,8 +1095,8 @@ function UsageChart({ points, hiddenKeys = [], rangeKey = '1d', onRangeKeyChange
     applyView(nextSpan >= fullSpan ? null : { start: nextStart, end: nextStart + nextSpan });
   };
   useEffect(() => {
-    if (rangeMs != null && !rangeAvailable(rangeMs, fullStart, fullEnd)) onRangeKeyChange?.('all');
-  }, [rangeMs, fullStart, fullEnd]);
+    if (!fixedRangeLabel && rangeMs != null && !rangeAvailable(rangeMs, fullStart, fullEnd)) onRangeKeyChange?.('all');
+  }, [fixedRangeLabel, rangeMs, fullStart, fullEnd]);
   // React 根节点上的 wheel 监听是 passive 的，必须自己绑非 passive 监听才能 preventDefault
   useEffect(() => {
     const el = svgRef.current;
@@ -1324,9 +1329,9 @@ function UsageChart({ points, hiddenKeys = [], rangeKey = '1d', onRangeKeyChange
         })}
       </> : hoverGap ? <span className="chart-detail-hint">{formatChartStamp(hoverGap.from)} – {formatChartStamp(hoverGap.to)} · 该时段暂无数据</span> : <span className="chart-detail-hint">悬停、点击或用方向键选择数据点，查看数值与重置时间</span>}</div>
       <div className="range-control" role="group" aria-label="趋势时间范围" onPointerDown={(event) => event.stopPropagation()}>
-        {/* 周期过滤(浪费 → 查看期间趋势)下点集已裁剪,预设范围按钮换成周期标签 */}
+        {/* 期间过滤（浪费查看期间或手动选定范围）下点集已裁剪，预设范围按钮换成期间标签 */}
         {fixedRangeLabel
-          ? <span className="range-control-fixed" title="已按所选周期过滤趋势记录">{fixedRangeLabel}</span>
+          ? <span className="range-control-fixed" title="已按所选时间范围过滤趋势记录">{fixedRangeLabel}</span>
           : RANGE_PRESETS.map((preset) => {
             const available = rangeAvailable(preset.ms, fullStart, fullEnd);
             return <button type="button" key={preset.id} className={rangeKey === preset.id ? 'active' : ''} aria-disabled={!available || undefined} title={available ? preset.label : `历史不足 ${preset.label}`} onClick={() => pickRange(preset)}>{preset.label}</button>;
@@ -1531,7 +1536,13 @@ function WasteView({ account, wasteWindows, onViewLocalUsage, onViewProviderUsag
     const endMs = Date.parse(cycle.end);
     const toMs = Math.min(Number.isFinite(endMs) ? endMs : Date.now(), Date.now());
     if (!Number.isFinite(fromMs) || fromMs >= toMs) return null;
-    return { fromMs, toMs, label: `${formatWasteDay(displayFrom(cycle))}→${formatWasteDay(cycle.end)}${cycle.now ? ' 进行中' : ''}` };
+    return {
+      fromMs,
+      toMs,
+      precise: true,
+      source: 'waste',
+      label: formatExactPeriodLabel(fromMs, toMs, { ongoing: Boolean(cycle.now) }),
+    };
   };
   // 顺序与文案保持稳定;各项入口由 HistoryView 按账号能力决定是否提供
   const contextItems = (() => {
@@ -1672,16 +1683,15 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
   const activeCurrency = (selectedCurrency && availableCurrencies.includes(selectedCurrency))
     ? selectedCurrency
     : (data?.currency || availableCurrencies[0] || 'CNY');
-  // 周期过滤(浪费 → 查看期间官方用量):逐日数据按周期覆盖的本地日期(含两端)裁剪,
+  // 期间过滤（浪费查看期间或手动选定范围）:逐日数据按期间覆盖的本地日期(含两端)裁剪,
   // 摘要卡改为从这些天本地汇总,不再展示服务端的全区间口径
   const period = periodFilter && Number.isFinite(periodFilter.fromMs) && Number.isFinite(periodFilter.toMs) && periodFilter.fromMs < periodFilter.toMs
     ? periodFilter : null;
   const periodDays = useMemo(() => {
     if (!period) return null;
-    const start = localDateStringOf(period.fromMs);
-    const end = localDateStringOf(Math.min(period.toMs, Date.now()));
-    if (!start || !end || start > end) return [];
-    return sortedDays.filter((day) => day.date >= start && day.date <= end);
+    const bounds = resolvePeriodDateBounds(period);
+    if (!bounds) return [];
+    return sortedDays.filter((day) => day.date >= bounds.startDate && day.date <= bounds.endDate);
   }, [sortedDays, period]);
   const viewDays = periodDays || sortedDays;
   // 选中日期收敛到周期内:周期外的选中日在过滤视图里没有格子可对应
@@ -1955,7 +1965,7 @@ function ProviderUsageView({ account, provider, onState, readOnly = false, perio
   return <div className="provider-usage-view">
     <div className="provider-usage-summary">{summaryCards}</div>
     <div className="provider-heatmap-head">
-      <span className="provider-heatmap-title">{period ? '周期内使用热力图' : '近 1 年使用热力图'}</span>
+      <span className="provider-heatmap-title">{period ? '所选期间使用热力图' : '近 1 年使用热力图'}</span>
       {availableCurrencies.length > 1 && <div className="provider-currency-switch" role="group" aria-label="切换统计币种">
         {availableCurrencies.map((cur) => <button key={cur} type="button" className={activeCurrency === cur ? 'active' : ''} aria-pressed={activeCurrency === cur} onClick={() => setSelectedCurrency(cur)}>{cur}</button>)}
       </div>}
@@ -2117,7 +2127,7 @@ function HistoryView({ account, provider, onBack, onProviderUsageState, settings
   const localAnalysis = useMemo(() => resolveProviderLocalAnalysis(provider), [provider]);
   // 远程查看(只读)也展示本机页签:数据本身只读,远程页会传自己的本机用量会话设置
   const showLocalUsageEntry = localAnalysis.enabled;
-  // 从浪费视图右键周期进入时,趋势 / 官方用量 / 本机页签都只统计该周期,切换页签保留
+  // 统一的期间过滤：来自头部自定义选择或浪费视图右键「查看期间」，趋势 / 官方用量 / 本机页签共用并跨页签保留
   const [localPeriod, setLocalPeriod] = useState(null);
   // 存量多币种历史自动按币种归位（balance → balance_cny / balance_usd），
   // 防止切换代理前后的人民币与美元余额连成同一条折线
@@ -2144,6 +2154,7 @@ function HistoryView({ account, provider, onBack, onProviderUsageState, settings
   }, [view, showLocalUsageEntry]);
   useEffect(() => {
     setHiddenKeys([]);
+    setLocalPeriod(null);
   }, [account.id]);
   useEffect(() => {
     let active = true;
@@ -2212,12 +2223,17 @@ function HistoryView({ account, provider, onBack, onProviderUsageState, settings
     const direction = order.indexOf(next) > order.indexOf(view) ? 1 : -1;
     runHistoryTabTransition(() => setView(next), { panel: tabPanelRef.current, direction, scale: accountAnimationScale(settings?.accountAnimationSpeed) });
   };
+  // 手动在头部选定时间范围时：若正停留在「浪费」页签（该页签不受期间过滤），切到趋势页以立即看到筛选结果
+  const applyHeaderPeriod = (nextPeriod) => {
+    setLocalPeriod(nextPeriod);
+    if (nextPeriod && view === 'waste') changeView('trend');
+  };
   // Esc 返回看板：菜单打开、弹窗内、表单控件聚焦时留给它们自己处理
   useEffect(() => {
     if (!onBack) return undefined;
     const onKey = (event) => {
       if (event.key !== 'Escape') return;
-      if (event.target.closest?.('select, input, textarea, [contenteditable], .history-tabs-strip.open, .modal-backdrop')) return;
+      if (event.target.closest?.('select, input, textarea, [contenteditable], .history-tabs-strip.open, .history-period-picker.open, .history-period-popover, .modal-backdrop')) return;
       onBack();
     };
     document.addEventListener('keydown', onKey);
@@ -2229,11 +2245,7 @@ function HistoryView({ account, provider, onBack, onProviderUsageState, settings
         {onBack && <button type="button" className="back-button" onClick={onBack} title="返回看板" aria-label="返回看板"><ChevronLeft size={15} /></button>}
         <AccountIdentity account={account} provider={provider} />
         {account.disabled && <span className="history-disabled-tag"><CircleStop size={12} /> 已停用 · {formatDisabledDate(account.disabledAt)}</span>}
-        {localPeriod && <span className="history-period-chip" title={`趋势 / 用量 / 本机页签只统计该周期：${localPeriod.label}`}>
-          <CalendarDays size={11} />
-          <b>{localPeriod.label}</b>
-          <button type="button" onClick={() => setLocalPeriod(null)} title="关闭周期过滤，查看全部数据" aria-label="关闭周期过滤"><X size={10} /></button>
-        </span>}
+        <HistoryPeriodPicker period={localPeriod} onChange={applyHeaderPeriod} />
         <HistoryViewTabs tabs={historyTabs} view={view} onChange={changeView} domId={historyDomId} panelId={historyPanelId} onToast={onToast} animate={motionAllowed(settings?.historyTabAnimation)} />
       </div>
       <div ref={tabPanelRef} className={`history-tabpanel${showLocalUsage ? ' local-usage-tabpanel' : ''}`} role="tabpanel" id={historyPanelId} aria-labelledby={`${historyDomId}-tab-${view}`}>{showProviderUsage ? <ProviderUsageView account={account} provider={provider} onState={onProviderUsageState} readOnly={readOnly} periodFilter={localPeriod} /> : showLocalUsage ? <LocalCliUsageView key={account.id} settings={settings} setSettings={setSettings} onToast={onToast} modelRules={localAnalysis.modelRules} scopeName={provider?.name || '当前厂商'} periodFilter={localPeriod} embedded /> : showWaste ? <WasteView account={account} wasteWindows={wasteWindows} onViewLocalUsage={showLocalUsageEntry ? (period) => { setLocalPeriod(period); setView('local-usage'); } : undefined} onViewProviderUsage={showProviderUsageEntry ? (period) => { setLocalPeriod(period); setView('provider-usage'); } : undefined} onViewTrend={(period) => { setLocalPeriod(period); setView('trend'); }} /> : <div className="trend-view">
