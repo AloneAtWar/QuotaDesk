@@ -5,7 +5,7 @@
 //   installation_id），使 agy 在不碰系统凭据管理器、不串号的前提下直接返回付费档全量视图。
 // - agy >= 1.5.22 使用 `agy usage --output-format json`；1.5.16–1.5.21 使用
 //   `agy -p /usage --output-format json --print-timeout <N>s`（绝不传 --disable-slash-commands）。
-// - 全局串行队列（runSerialized）防止多账号同时轮询并行拉起多个 ~400MB 的 agy 进程；
+// - 手动刷新与定时轮询共用厂商并发上限，同一凭据的查询始终串行；
 // - 前置凭据校验 + 失效熔断（signInHolds）防止 Windows 上 agy 调 ShellExecuteW 弹出浏览器；
 // - 解析后 CAS 回写 agy 续期的新 token，并校验未误触发模型轮次（billed-turn latch）。
 // - 独立登录（agy acp --login）同样跑在隔离 HOME，无需在桌面版切号即可收录第二个 Google 账号。
@@ -49,12 +49,15 @@ const SCRUBBED_ENV_KEYS = new Set([
 
 const PROXY_ENV_KEYS = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY']);
 
-// 进程级状态：二进制版本缓存、误触发模型轮次的熔断集合、凭据级 sign-in hold、活动隔离目录与串行队列
+// 进程级状态：二进制版本缓存、误触发模型轮次的熔断集合、凭据级 sign-in hold、活动隔离目录与查询队列
 const versionCache = new Map();
 const unsupportedBinaries = new Set();
 const signInHolds = new Map();
 const activeTempDirs = new Set();
-let usageQueue = Promise.resolve();
+const DEFAULT_USAGE_CONCURRENCY = 2;
+const usageQueue = [];
+const activeUsageKeys = new Set();
+let usageLimit = DEFAULT_USAGE_CONCURRENCY;
 
 const reauthRequiredError = (message) => Object.assign(new Error(message), { authStatus: 'reauth_required' });
 
@@ -309,9 +312,20 @@ function runAgyProcess(file, args, { cwd, env, timeoutMs, maxOutputBytes = MAX_O
   });
 }
 
-async function readAgyVersion(binaryPath, { env = process.env, platform = process.platform, runner = runAgyProcess } = {}) {
+async function readAgyVersion(binaryPath, options = {}) {
   const key = await binaryCacheKey(binaryPath);
-  if (versionCache.has(key)) return versionCache.get(key);
+  // 首轮并发查询共享一次版本探测，失败时允许下轮重新探测。
+  if (!versionCache.has(key)) {
+    const probe = probeAgyVersion(binaryPath, options);
+    versionCache.set(key, probe);
+    const version = await probe;
+    if (!version && versionCache.get(key) === probe) versionCache.delete(key);
+    return version;
+  }
+  return versionCache.get(key);
+}
+
+async function probeAgyVersion(binaryPath, { env = process.env, platform = process.platform, runner = runAgyProcess } = {}) {
   const probeEnv = {};
   for (const [k, v] of Object.entries(env || {})) {
     const upper = k.toUpperCase();
@@ -328,7 +342,6 @@ async function readAgyVersion(binaryPath, { env = process.env, platform = proces
   if (!result || result.timedOut || result.code !== 0) return null;
   const line = String(result.stdout || '').trim().split(/\r?\n/)[0]?.trim() || '';
   if (!parseSemver(line)) return null;
-  versionCache.set(key, line);
   return line;
 }
 
@@ -499,7 +512,7 @@ function classifyAgyFailure(stdout, stderr, { timedOut = false } = {}) {
     };
   }
   if (timedOut) {
-    // 不标 transient：避免 poller 紧接着再连撞 2 次 30s 超时拖死串行队列；
+    // 不标 transient：避免 poller 紧接着再连撞 2 次 30s 超时占满查询队列；
     // 未设 authStatus 时 poller 仍归类为 temporary_error，不误判登出
     return {
       hold: false,
@@ -529,15 +542,30 @@ const clearAntigravitySignInHold = (auth) => {
   return key ? signInHolds.delete(key) : false;
 };
 
-// 全局串行执行队列：避免多账号并发刷新时同时拉起多个 ~400MB 的 agy 进程
-const runSerialized = (task) => {
-  const previous = usageQueue;
-  const current = (async () => {
-    await previous;
-    return task();
-  })();
-  usageQueue = current.then(() => {}, () => {});
-  return current;
+// 同一凭据避免同时续期，等待它的任务不阻塞其他账号。降低上限时让已启动的 CLI 自然结束。
+const drainUsageQueue = () => {
+  while (activeUsageKeys.size < usageLimit) {
+    const index = usageQueue.findIndex(({ key }) => !activeUsageKeys.has(key));
+    if (index < 0) return;
+    const [{ key, start }] = usageQueue.splice(index, 1);
+    activeUsageKeys.add(key);
+    start();
+  }
+};
+
+const runWithUsageLimit = async (key, concurrency, task) => {
+  const limit = Number.isSafeInteger(concurrency) && concurrency >= 0 ? concurrency : DEFAULT_USAGE_CONCURRENCY;
+  usageLimit = limit === 0 ? Infinity : limit;
+  await new Promise((start) => {
+    usageQueue.push({ key, start });
+    drainUsageQueue();
+  });
+  try {
+    return await task();
+  } finally {
+    activeUsageKeys.delete(key);
+    drainUsageQueue();
+  }
 };
 
 // 读回 agy 在隔离目录里续期写回的 token 文件；仅当 refresh_token、auth_method 与邮箱身份一致时采纳
@@ -593,7 +621,12 @@ async function queryAntigravityViaCli(auth, options = {}) {
     throw reauthRequiredError(signInHolds.get(holdKey));
   }
 
-  return runSerialized(async () => {
+  return runWithUsageLimit(holdKey, options.concurrency, async () => {
+    // 排队期间前面的查询可能已触发熔断。
+    if (unsupportedBinaries.has(binKey)) return { ok: false, fallback: true, reason: 'cli-unsupported' };
+    if (!options.manual && holdKey && signInHolds.has(holdKey)) {
+      throw reauthRequiredError(signInHolds.get(holdKey));
+    }
     const version = options.version !== undefined
       ? options.version
       : await readAgyVersion(binaryPath, { env, platform, runner });
@@ -847,7 +880,6 @@ module.exports = {
       versionCache.clear();
       unsupportedBinaries.clear();
       signInHolds.clear();
-      usageQueue = Promise.resolve();
     },
     hasSignInHold: (auth) => signInHolds.has(credentialHoldKey(auth)),
   },

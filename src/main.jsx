@@ -3507,8 +3507,11 @@ function ProviderModalV2({ provider, onClose, onSave }) {
   const config = existing.requestConfig || {};
   const initialLocalAnalysis = resolveProviderLocalAnalysis(provider);
   const builtinLocalAnalysis = builtinLocalAnalysisDefaults[existing.id] ? cloneLocalAnalysis(builtinLocalAnalysisDefaults[existing.id]) : null;
-  // 专属适配厂商（Claude/Codex/Gemini/Kimi 订阅/Grok）：请求与解析内置，编辑时只保留名称/Logo/官网/浪费统计
+  // 专属适配厂商的请求与解析内置，按厂商开放额外选项。
   const cliAdapter = isCliProvider(existing);
+  const isAntigravity = (config.adapterMode || existing.adapter) === 'antigravity';
+  const [agyConcurrency, setAgyConcurrency] = useState(() =>
+    String(Number.isSafeInteger(config.agyConcurrency) && config.agyConcurrency >= 0 ? config.agyConcurrency : 2));
   const [name, setName] = useState(existing.name || '');
   const [endpoint, setEndpoint] = useState(config.endpoint || adapterDefinitions[existing.adapter]?.endpoint || '/v1/usage');
   const [auth, setAuth] = useState(config.auth || adapterDefinitions[existing.adapter]?.auth || 'bearer');
@@ -3579,9 +3582,18 @@ function ProviderModalV2({ provider, onClose, onSave }) {
       }
     }
     const localAnalysis = { enabled: localAnalysisEnabled, modelRules: cleanModelRules };
-    // 专属适配厂商：不覆盖内置的请求/解析配置，只保存名称、Logo、官网与浪费统计窗口
+    // 专属适配厂商：保留内置请求/解析配置。
     if (cliAdapter) {
-      onSave({ id: provider?.id, name: name || existing.name || '厂商', adapter: provider?.adapter, logo, website: String(website || '').trim(), localAnalysis, requestConfig: { ...config, ...(wasteWindows ? { wasteWindows } : {}) } });
+      const requestConfig = { ...config, ...(wasteWindows ? { wasteWindows } : {}) };
+      if (isAntigravity) {
+        const limit = Number(agyConcurrency);
+        if (!agyConcurrency || !Number.isSafeInteger(limit) || limit < 0) {
+          setConfigError('额度查询并发数必须是 0 或正整数');
+          return;
+        }
+        requestConfig.agyConcurrency = limit;
+      }
+      onSave({ id: provider?.id, name: name || existing.name || '厂商', adapter: provider?.adapter, logo, website: String(website || '').trim(), localAnalysis, requestConfig });
       return;
     }
     const windowMap = Object.fromEntries(windowMapText.split('\n').map((line) => line.trim()).filter((line) => line.includes('=')).map((line) => { const [source, target] = line.split('=').map((item) => item.trim()); return [source.toLowerCase(), target]; }));
@@ -3599,6 +3611,10 @@ function ProviderModalV2({ provider, onClose, onSave }) {
     <div className="logo-upload">{logo ? <span className="upload-preview"><img src={logo} alt="Logo 预览" /></span> : <span className="upload-mark"><UploadCloud size={19} /></span>}<div><b>{logo ? 'Logo 已准备好' : '上传厂商 Logo'}</b><small>PNG / SVG / WebP，建议 64 × 64</small></div><label className="outline-button file-button"><UploadCloud size={13} /> {logo ? '更换' : '选择文件'}<input type="file" accept="image/png,image/svg+xml,image/webp" onChange={readLogo} /></label></div>
     <label className="field"><span>厂商名称</span><input required value={name} onChange={(event) => setName(event.target.value)} /></label>
     <label className="field"><span>官网地址 <small>悬停厂商图标可进入官网，留空则不提供入口</small></span><input value={website} onChange={(event) => setWebsite(event.target.value)} placeholder="https://www.example.com" /></label>
+    {isAntigravity && <label className="field">
+      <span>额度查询并发数 <small>默认同时查询 2 个账号，填 1 逐个查询，填 0 不限。并发越高，内存占用可能越大。</small></span>
+      <input type="number" min="0" step="1" required value={agyConcurrency} onChange={(event) => setAgyConcurrency(event.target.value)} />
+    </label>}
     {!cliAdapter && <Toggle checked={advancedEnabled} onChange={setAdvancedEnabled} label="高级适配脚本" description="开启后脚本独立负责请求与响应解析" />}
     <div className="adapter-config local-analysis-config">
       <div className="local-analysis-heading"><span className="eyebrow">本机分析</span><TitleHelp>按规范化后的模型名称筛选本机 CLI 记录。完全匹配适合固定模型 ID，正则匹配适合一组同前缀模型。记录可能同时匹配多个厂商，不代表由当前账号产生。</TitleHelp></div>
@@ -3624,7 +3640,7 @@ function ProviderModalV2({ provider, onClose, onSave }) {
       <label className="field"><span>多规则响应映射 JSON <small>填写后优先于上方单规则映射</small></span><textarea className="rules-editor" value={responseRulesText} onChange={(event) => setResponseRulesText(event.target.value)} placeholder={'[{"listPath":"rate_limits","collectionMode":"array","filterPath":"window","filterValue":"7d","defaultWindow":"weekly","totalPath":"limit","remainingPath":"remaining","resetPath":"reset_at"}]'} /></label>
     </>)}
     {configError && <div className="desktop-error"><AlertCircle size={14} /><span>{configError}</span></div>}
-    <div className="adapter-note"><Sparkles size={15} /><span>{cliAdapter ? '专属适配厂商：请求与解析逻辑已内置（凭据来自本机 CLI 登录态 / 官方接口），只需维护名称、Logo、官网与浪费统计窗口。' : advancedEnabled ? '脚本模式仅使用脚本中的 request 和 extractor。' : '标准模式支持完整 URL、方法、Header/Query/Cookie 认证、请求头/请求体 JSON 与多形态响应。'}</span></div>
+    <div className="adapter-note"><Sparkles size={15} /><span>{cliAdapter ? '该厂商的请求与解析逻辑已内置，凭据来自本机 CLI 登录态或官方接口。' : advancedEnabled ? '脚本模式仅使用脚本中的 request 和 extractor。' : '标准模式支持完整 URL、方法、Header/Query/Cookie 认证、请求头/请求体 JSON 与多形态响应。'}</span></div>
     <div className="modal-actions"><button type="button" className="outline-button" onClick={onClose}>取消</button><button className="primary-button" type="submit"><Pencil size={15} /> {provider ? '保存厂商' : '新增厂商'}</button></div>
   </form></div>;
 }

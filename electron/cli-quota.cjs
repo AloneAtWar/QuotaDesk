@@ -404,6 +404,7 @@ async function queryAntigravityQuota(fetcher, meter, timeoutMs = DEFAULT_TIMEOUT
     try {
       const cliOptions = {
         timeoutMs,
+        concurrency: ctx.agyConcurrency,
         proxyConfig: ctx.proxyConfig,
         manual: Boolean(ctx.manual),
         ...(ctx.agyCli && typeof ctx.agyCli === 'object' ? ctx.agyCli : {}),

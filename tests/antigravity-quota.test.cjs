@@ -440,7 +440,7 @@ test('池化解析：重复的同名组只留第一个，不产生重复窗口�
   assert.equal(duplicated[0].remaining, 50);
 });
 
-test('官方 agy CLI 多账号隔离查询：并发两号串行执行、各用隔离 HOME/token、续期 CAS 回写、透传代理与清洗环境', async () => {
+test('官方 agy CLI 多账号隔离查询：默认两号并行、各用隔离 HOME/token、续期 CAS 回写、透传代理与清洗环境', async () => {
   agyCli.__test.resetCaches();
   const realHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-real-home-'));
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-iso-root-'));
@@ -451,12 +451,17 @@ test('官方 agy CLI 多账号隔离查询：并发两号串行执行、各用�
     let inFlight = 0;
     let maxInFlight = 0;
     const runs = [];
+    let releaseBoth;
+    const bothStarted = new Promise((resolve) => { releaseBoth = resolve; });
+    const timeout = setTimeout(releaseBoth, 3000);
     const mockRunner = async (_binary, args, opts) => {
       if (args[0] === '--version') return { code: 0, timedOut: false, stdout: '1.5.30\n', stderr: '' };
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       try {
-        await new Promise((r) => setTimeout(r, 25));
+        if (inFlight === 2) releaseBoth();
+        await bothStarted;
+        clearTimeout(timeout);
         const tokFile = path.join(opts.cwd, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
         const instFile = path.join(opts.cwd, '.gemini', 'antigravity-cli', 'installation_id');
         const written = JSON.parse(fs.readFileSync(tokFile, 'utf8'));
@@ -551,8 +556,9 @@ test('官方 agy CLI 多账号隔离查询：并发两号串行执行、各用�
       queryAccount({ id: 'acc-b' }, antigravityProvider, '', async () => { throw new Error('不应走 HTTP'); }, { [SNAPSHOT_KEY]: JSON.stringify(snapB) }, sharedOpts),
     ]);
 
-    // 1. 严格串行，同一时间只跑 1 个 agy
-    assert.equal(maxInFlight, 1);
+    // 1. 老配置未设置并发数时，两个账号可以同时查询
+    assert.equal(maxInFlight, 2);
+    assert.notEqual(runs[0].env.HOME, runs[1].env.HOME);
     assert.equal(runs.length, 2);
     // 2. 环境隔离、自动更新禁用、设备指纹一致、代理透传、敏感变量已清洗
     for (const run of runs) {
@@ -582,6 +588,65 @@ test('官方 agy CLI 多账号隔离查询：并发两号串行执行、各用�
     fs.rmSync(realHome, { recursive: true, force: true });
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }
+});
+
+test('厂商并发数控制 agy CLI：默认 2、允许串行和超过 8、0 不限，异常释放名额', async (t) => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-concurrency-'));
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  for (const [limit, count, expected] of [[undefined, 5, 2], [1, 3, 1], [9, 10, 9], [0, 10, 10], [-1, 3, 2], [1.5, 3, 2]]) {
+    agyCli.__test.resetCaches();
+    const provider = { ...antigravityProvider, requestConfig: { ...builtinConfigs.antigravity, agyConcurrency: limit } };
+    let probes = 0, started = 0, active = 0, peak = 0;
+    // 首批都到达后再放行，避免依赖文件系统调度速度。
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const timer = setTimeout(release, 3000);
+    const runner = async (_bin, args) => {
+      if (args[0] === '--version') {
+        probes += 1;
+        await new Promise((resolve) => setImmediate(resolve));
+        return { code: 0, stdout: '1.5.30' };
+      }
+      const index = started++;
+      peak = Math.max(peak, ++active);
+      try {
+        if (active === expected) release();
+        await gate;
+        if (index === 0) throw new Error('模拟 CLI 查询失败');
+        return { code: 0, stdout: JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: {
+          groups: [{ name: 'Gemini Models', buckets: [{ window: '5h', remaining_fraction: 0.5 }] }],
+        } } }) };
+      } finally { active -= 1; }
+    };
+    const results = await Promise.allSettled(Array.from({ length: count }, (_, i) =>
+      queryAccount({ id: String(i) }, provider, '', assert.fail,
+        { [SNAPSHOT_KEY]: JSON.stringify({ access_token: `ya.test-${i}` }) },
+        { manual: i % 2 === 0, agyCli: { binaryPath: '/fake/agy', home: tempRoot, tempRoot, runner } })));
+    clearTimeout(timer);
+    assert.equal(probes, 1);
+    assert.equal(started, count);
+    assert.equal(peak, expected, `agyConcurrency=${limit}`);
+    assert.deepEqual(results.filter((r) => r.status === 'rejected').map((r) => r.reason.message), ['模拟 CLI 查询失败']);
+    assert.deepEqual(fs.readdirSync(tempRoot), []);
+  }
+});
+
+test('agy CLI 不限并发时同凭据仍逐次查询，排队期间登录失效会阻止重复启动', async (t) => {
+  agyCli.__test.resetCaches();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-same-'));
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  let starts = 0;
+  const options = {
+    concurrency: 0, tempRoot, home: tempRoot, binaryPath: '/fake/agy', version: '1.5.30',
+    runner: async () => {
+      starts++;
+      return { code: 1, stdout: '', stderr: 'PERMISSION_DENIED (code 403): This service has been disabled in this account for violation of Terms of Service.' };
+    },
+  };
+  const results = await Promise.allSettled([1, 2].map(() =>
+    agyCli.queryAntigravityViaCli({ access_token: 'ya.same' }, options)));
+  assert.equal(starts, 1);
+  assert.ok(results.every((r) => r.reason?.authStatus === 'reauth_required'));
 });
 
 test('官方 agy CLI 安全护栏：1.5.16 走 -p /usage、错误分类与失效熔断、误触模型轮次锁死二进制', async () => {
