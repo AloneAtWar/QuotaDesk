@@ -59,14 +59,24 @@ const snapshotWindows = (windows) => {
 // 追加一条快照并按保留天数裁剪；返回新的 history 对象（{ accountId: [{ at, windows }] }）
 const appendHistoryPoint = (history, accountId, windows, now = Date.now(), retentionDays = DEFAULT_RETENTION_DAYS) => {
   if (!accountId || !Array.isArray(windows) || !windows.length) return history;
-  const next = { ...(history || {}) };
-  const points = [...(next[accountId] || [])];
-  const last = points[points.length - 1];
-  const point = { at: new Date(now).toISOString(), windows: snapshotWindows(windows) };
-  if (last && now - new Date(last.at).getTime() < MIN_INTERVAL_MS) points[points.length - 1] = point;
-  else points.push(point);
+  return appendHistoryBatch(history, [{ accountId, windows, at: now }], retentionDays, now);
+};
+
+// 以每个账号实际完成查询的时间记点，整批只裁剪一次历史。
+const appendHistoryBatch = (history, entries, retentionDays, now = Date.now()) => {
+  const next = { ...history };
   const maxPoints = clampRetentionDays(retentionDays) === PERMANENT_RETENTION ? MAX_POINTS_PERMANENT : MAX_POINTS_PER_ACCOUNT;
-  next[accountId] = points.slice(-maxPoints);
+  for (const { accountId, windows, at } of entries) {
+    if (!accountId || !Array.isArray(windows) || !windows.length) continue;
+    const points = [...(next[accountId] || [])];
+    const last = points.at(-1);
+    const time = new Date(at).getTime();
+    if (last && time < Date.parse(last.at)) continue;
+    const point = { at: new Date(time).toISOString(), windows: snapshotWindows(windows) };
+    if (last && time - Date.parse(last.at) < MIN_INTERVAL_MS) points[points.length - 1] = point;
+    else points.push(point);
+    next[accountId] = points.slice(-maxPoints);
+  }
   return pruneHistory(next, retentionDays, now);
 };
 
@@ -99,4 +109,4 @@ const pruneHistory = (history, retentionDays = DEFAULT_RETENTION_DAYS, now = Dat
   return next;
 };
 
-module.exports = { appendHistoryPoint, pruneHistory, clampRetentionDays, snapshotWindows, realQuotaPair, downsampleHistory, MAX_RETENTION_DAYS, PERMANENT_RETENTION };
+module.exports = { appendHistoryPoint, appendHistoryBatch, pruneHistory, clampRetentionDays, snapshotWindows, realQuotaPair, downsampleHistory, MAX_RETENTION_DAYS, PERMANENT_RETENTION };

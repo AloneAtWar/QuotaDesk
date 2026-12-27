@@ -3,7 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { app, safeStorage } = require('electron');
 const { readJsonSafe, writeJsonDurable, listDailySnapshots } = require('./json-file.cjs');
-const { appendHistoryPoint, pruneHistory } = require('./history.cjs');
+const { appendHistoryBatch, pruneHistory } = require('./history.cjs');
 const { extractCycles, mergeCycles, dedupeCycles, purgeGhostCycles, repairDowngradedCycles } = require('./waste.cjs');
 const { REMOTE_PORT } = require('./remote-view.cjs');
 
@@ -76,14 +76,16 @@ class DesktopStore {
 
   saveHistory(history) { writeJsonDurable(this.historyPath, history || {}); return history || {}; }
 
-  appendHistory(accountId, windows, retentionDays) {
-    writeJsonDurable(this.historyPath, appendHistoryPoint(this.loadHistory(), accountId, windows, Date.now(), retentionDays));
+  recordPollBatch(entries, retentionDays) {
+    if (!entries.length) return;
+    const history = appendHistoryBatch(this.loadHistory(), entries, retentionDays);
+    this.saveHistory(history);
+    this.archiveCycles(entries, history);
   }
 
   getHistory(accountId, retentionDays) {
-    const history = pruneHistory(this.loadHistory(), retentionDays);
-    writeJsonDurable(this.historyPath, history);
-    return history[accountId] || [];
+    const points = this.loadHistory()[accountId] || [];
+    return pruneHistory({ [accountId]: points }, retentionDays)[accountId] || [];
   }
 
   clearHistory() { writeJsonDurable(this.historyPath, {}); return true; }
@@ -201,20 +203,23 @@ class DesktopStore {
 
   saveCycles(cycles) { writeJsonDurable(this.cyclesPath, cycles || {}); return cycles || {}; }
 
-  archiveCycles(accountId, windowKeys) {
-    if (!accountId || !Array.isArray(windowKeys) || !windowKeys.length) return;
-    const points = this.loadHistory()[accountId] || [];
-    if (points.length < 2) return;
-    const all = this.loadCycles();
-    // 合并前先清掉旧版算法可能留下的幽灵档案（early+natural 重复归档），有变化就回写。
-    // coveredFrom 传入历史覆盖范围：范围内的旧记录以全量重扫的新链条为准，误报会被丢弃
-    const previous = all[accountId] || [];
-    const coveredFrom = Date.parse(points[0]?.at);
-    const merged = mergeCycles(purgeGhostCycles(previous), extractCycles(points, windowKeys), Number.isFinite(coveredFrom) ? coveredFrom : null);
-    if (JSON.stringify(merged) !== JSON.stringify(previous)) {
-      all[accountId] = merged;
-      writeJsonDurable(this.cyclesPath, all);
+  archiveCycles(entries, history) {
+    let all;
+    let changed = false;
+    for (const { accountId, windowKeys } of entries) {
+      const points = history[accountId] || [];
+      if (!windowKeys?.length || points.length < 2) continue;
+      all ||= this.loadCycles();
+      // 历史覆盖范围内的旧记录以全量重扫的新链条为准，误报会被丢弃。
+      const previous = all[accountId] || [];
+      const coveredFrom = Date.parse(points[0]?.at);
+      const merged = mergeCycles(purgeGhostCycles(previous), extractCycles(points, windowKeys), Number.isFinite(coveredFrom) ? coveredFrom : null);
+      if (JSON.stringify(merged) !== JSON.stringify(previous)) {
+        all[accountId] = merged;
+        changed = true;
+      }
     }
+    if (changed) this.saveCycles(all);
   }
 
   getCycles(accountId) { return dedupeCycles(purgeGhostCycles(this.loadCycles()[accountId] || [])); }

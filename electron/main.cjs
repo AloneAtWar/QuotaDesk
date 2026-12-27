@@ -486,6 +486,8 @@ function setAutoUpdateEnabled(enabled) {
 const runtimeStatus = () => ({
   running: Boolean(pollTimer),
   checking: pollInProgress,
+  pollProgress: pollProgress(),
+  pollTotal: pollFlights.size,
   startedAt: pollStartedAt,
   nextPollAt,
   // 各本机 CLI 登录的当前指纹：UI 用来给「本机激活」的账号打徽标（profile 切换后指纹即变）
@@ -642,6 +644,12 @@ async function resolveAgyProxyConfig(probeUrl = 'https://daily-cloudcode-pa.goog
     return config;
   }
 }
+
+const sendPollProgress = (result) => {
+  for (const window of [mainWindow, widgetWindow]) {
+    if (window && !window.isDestroyed()) window.webContents.send('quota:progress', result);
+  }
+};
 
 const sendState = (state) => {
   for (const window of [mainWindow, widgetWindow]) {
@@ -1058,6 +1066,7 @@ const scrubLegacyProviderUsagePartitions = async () => {
 };
 
 const deleteAccountLocalData = async (accountId) => {
+  pollFlights.delete(accountId);
   bumpProviderUsageEpoch(accountId);
   abortProviderUsageRequests(accountId);
   closeProviderUsageWindows(accountId);
@@ -1661,12 +1670,12 @@ const mergePolledAccounts = (latestAccounts, polled, originals = []) => {
     if (!polledAccount) return latestAccount;
     const original = originalById.get(latestAccount.id);
     const merged = { ...latestAccount };
-    for (const key of ['windows', 'status', 'authStatus', 'lastError', 'lastChecked', 'lastTestAt']) {
+    for (const key of ['windows', 'status', 'authStatus', 'lastError', 'lastChecked', 'lastTestAt', 'lastQueryMs']) {
       if (Object.prototype.hasOwnProperty.call(polledAccount, key)) merged[key] = polledAccount[key];
     }
     if (original) {
       for (const key of ['identity', 'cliFingerprint', 'cliAuthSource', 'cliAuthIsolated', 'cliAuthExpiresAt']) {
-        if (polledAccount[key] !== original[key] && latestAccount[key] === original[key]) merged[key] = polledAccount[key];
+        if (Object.hasOwn(polledAccount, key) && polledAccount[key] !== original[key] && latestAccount[key] === original[key]) merged[key] = polledAccount[key];
       }
     }
     return merged;
@@ -1719,52 +1728,107 @@ const queryAccountWithSilentRenewal = async (account, provider, options = {}) =>
   }
 };
 
+// 按账号共享查询。已返回的结果只用于展示，等本轮统一写入，避免自动保存把临时结果写回磁盘。
+const pollFlights = new Map();
+const pollProgress = () => [...pollFlights.values()].flatMap((flight) => flight.result ? [flight.result] : []);
+
+const queryPollAccount = async (account, provider, options) => {
+  const started = performance.now();
+  const timing = () => {
+    const lastChecked = new Date().toISOString();
+    return { lastChecked, lastTestAt: lastChecked, lastQueryMs: Math.round(performance.now() - started) };
+  };
+  if (!provider) return { id: account.id, status: 'warning', lastError: '找不到厂商配置', ...timing() };
+  try {
+    const windows = await queryAccountWithSilentRenewal(account, provider, options);
+    const checked = timing();
+    const identity = cliIdentityPatch(account, provider.requestConfig?.adapterMode, store.getSecrets(account.id));
+    return { id: account.id, ...identity, windows, status: 'active', authStatus: null, lastError: null, ...checked };
+  } catch (error) {
+    return { id: account.id, status: 'warning', authStatus: authStatusForPollError(error), lastError: error.message, ...timing() };
+  }
+};
+
+const startPollAccount = (account, provider, options) => {
+  const key = JSON.stringify([account.providerId, account.endpoint, account.variables, account.timeoutSeconds, account.disabled, account.windowKeys, provider?.requestConfig]);
+  const existing = pollFlights.get(account.id);
+  if (existing?.key === key) return existing;
+  const flight = { original: account, key };
+  pollFlights.set(account.id, flight);
+  flight.promise = queryPollAccount(account, provider, options).then((result) => {
+    if (pollFlights.get(account.id) !== flight) return;
+    flight.result = result;
+    sendPollProgress(result);
+  });
+  return flight;
+};
+
 async function pollState(accountIds = null, options = {}) {
   const current = migrateState(store.loadState());
   if (!current) throw new Error('桌面状态尚未初始化');
-  pollInProgress = true;
-  sendState(current);
   const ids = accountIds ? new Set(accountIds) : null;
-  // 各账号独立并发查询；等待全部完成后统一合并，单个账号失败不影响其他账号。
-  const polled = await Promise.all((current.accounts || []).filter((account) => {
-    // 定时巡检跳过停用账号（数据冻结、不产生新历史点与提醒）；点名轮询不受限，
-    // 「测试连接」与启用后的立即补拉都靠它验证停用中的账号
-    if (account.disabled && !ids) return false;
-    return !ids || ids.has(account.id);
-  }).map(async (account) => {
-    const provider = (current.providers || []).find((item) => item.id === account.providerId);
-    if (!provider) {
-      return { ...account, status: 'warning', lastError: '找不到厂商配置', lastChecked: new Date().toISOString() };
+  // 全量刷新跳过停用账号；点名测试、启用后的补拉仍可查询。
+  const targets = (current.accounts || []).filter((account) => ids ? ids.has(account.id) : !account.disabled);
+  const previousCount = pollFlights.size;
+  const flights = targets.map((account) => startPollAccount(account,
+    current.providers?.find((item) => item.id === account.providerId), options));
+  if (!pollInProgress || pollFlights.size !== previousCount) {
+    pollInProgress = true;
+    sendState(current);
+  }
+  let next;
+  try {
+    await Promise.all(flights.map((flight) => flight.promise));
+    const latest = migrateState(store.loadState()) || current;
+    // 单账号测试可能比整轮更早完成。先完成的调用负责提交，后来的不能重复记点或覆盖新结果。
+    const latestById = new Map(latest.accounts.map((item) => [item.id, item]));
+    const owned = flights.filter((flight) => {
+      const account = latestById.get(flight.original.id);
+      return pollFlights.get(flight.original.id) === flight && account?.providerId === flight.original.providerId
+        && Boolean(account.disabled) === Boolean(flight.original.disabled);
+    });
+    if (!owned.length && flights.length) return latest;
+    const polled = owned.map(({ result }) => result);
+    const accounts = mergePolledAccounts(latest.accounts, polled, owned.map(({ original }) => original));
+    const byId = new Map(accounts.map((item) => [item.id, item]));
+    const entries = [];
+    for (const { result, original, skipHistory } of owned) {
+      const updated = byId.get(original.id);
+      if (!updated || result.status !== 'active' || skipHistory) continue;
+      const provider = latest.providers?.find((item) => item.id === updated.providerId);
+      const windowKeys = resolveWasteWindows(provider?.requestConfig, updated.windows.map((item) => item.key));
+      entries.push({ accountId: updated.id, windows: updated.windows, windowKeys, at: result.lastChecked });
+      if (provider) {
+        try { notifyWaste(latest, updated, provider); }
+        catch (error) { console.warn('[Quota Desk] reminder failed', error.message); }
+      }
     }
-    try {
-      const windows = await queryAccountWithSilentRenewal(account, provider, options);
-      const checkedAt = new Date().toISOString();
-      // 查询成功后刷新身份信息（续期后的最新凭据重新解析一次）
-      const identityPatch = cliIdentityPatch(account, provider.requestConfig?.adapterMode, store.getSecrets(account.id));
-      const updated = { ...account, ...(identityPatch || {}), windows, status: 'active', authStatus: null, lastError: null, lastChecked: checkedAt, lastTestAt: checkedAt };
-      store.appendHistory(account.id, windows, historyRetentionDays());
-      // 周期浪费归档：从该账号历史中提取已结束的周期（周/月等厂商预设窗口 +
-      // 账号实际出现的周期键——Antigravity 的动态特例池），永久保存
-      store.archiveCycles(account.id, resolveWasteWindows(provider.requestConfig, windows.map((item) => item.key)));
-      notifyWaste(current, updated, provider);
-      return updated;
-    } catch (error) {
-      const checkedAt = new Date().toISOString();
-      return { ...account, status: 'warning', authStatus: authStatusForPollError(error), lastError: error.message, lastChecked: checkedAt, lastTestAt: checkedAt };
+    if (entries.length) {
+      try { store.recordPollBatch(entries, historyRetentionDays()); }
+      catch (error) {
+        // 历史归档失败仍保留最新额度，并把存储问题显示在受影响的账号上。
+        for (const { accountId } of entries) {
+          Object.assign(byId.get(accountId), { status: 'warning', lastError: `额度已更新，历史记录保存失败：${error.message}` });
+        }
+      }
     }
-  }));
-  const latest = migrateState(store.loadState()) || current;
-  const next = cleanState({
-    ...latest,
-    accounts: mergePolledAccounts(latest.accounts, polled, current.accounts),
-    lastSync: new Date().toISOString(),
-  });
-  store.saveState(next);
-  pollInProgress = false;
-  refreshLiveIdentities();
-  sendState(next);
-  scheduleResetAlignedPoll(next);
-  return next;
+    const saved = cleanState({ ...latest, accounts, lastSync: new Date().toISOString() });
+    store.saveState(saved);
+    next = saved;
+    return next;
+  } finally {
+    for (const flight of flights) {
+      if (pollFlights.get(flight.original.id) === flight) pollFlights.delete(flight.original.id);
+    }
+    const finished = pollInProgress && !pollFlights.size;
+    pollInProgress = pollFlights.size > 0;
+    if (next || finished) {
+      const state = next || migrateState(store.loadState()) || current;
+      if (finished) refreshLiveIdentities();
+      sendState(state);
+      scheduleResetAlignedPoll(state);
+    }
+  }
 }
 
 // ── 窗口重置对齐的点名轮询 ─────────────────────────────────────────────────
@@ -2114,6 +2178,7 @@ function registerIpc() {
     if (!accountId) throw new Error('缺少账号 ID');
     if (!String(credential).trim() && !hasVariables) return true;
     const ok = store.saveCredential(accountId, String(credential).trim(), variables);
+    pollFlights.delete(accountId);
     const savedApiKey = normalizeMimoApiKey(String(credential).trim() || String(variables?.apiKey || '').trim());
     if (savedApiKey) {
       const current = migrateState(store.loadState());
@@ -2377,7 +2442,11 @@ function registerIpc() {
     if (!PROVIDER_USAGE_CONFIGS[account.providerId]) throw new Error('该厂商没有可断开的官方账号登录');
     return disconnectProviderUsage(id);
   });
-  ipcMain.handle('history:clear', () => { store.clearHistory(); return store.clearCycles(); });
+  ipcMain.handle('history:clear', () => {
+    for (const flight of pollFlights.values()) if (flight.result) flight.skipHistory = true;
+    store.clearHistory();
+    return store.clearCycles();
+  });
   // 周期浪费档案：永久保留，不受历史保留时长影响
   ipcMain.handle('cycles:get', (_event, accountId) => store.getCycles(String(accountId || '')));
   ipcMain.handle('quota:test-account', async (_event, accountId) => {
@@ -2504,6 +2573,7 @@ function registerIpc() {
         && account.providerId === kind && account.cliAuthSource === 'snapshot' && account.cliFingerprint === identity.fingerprint);
       if (conflict) return { imported: 0, duplicate: true, name: conflict.name, state: migrateState(store.loadState()) };
       store.saveCredential(reloginId, '', { [SNAPSHOT_KEY]: JSON.stringify(auth) });
+      pollFlights.delete(reloginId);
       const customName = String(options?.name || '').trim();
       const customTags = Array.isArray(options?.tags) ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
       const switchedAccount = Boolean(identity.fingerprint && target.cliFingerprint && identity.fingerprint !== target.cliFingerprint);
@@ -2538,6 +2608,7 @@ function registerIpc() {
       : null;
     if (existingMirror) {
       store.saveCredential(existingMirror.id, '', { [SNAPSHOT_KEY]: JSON.stringify(auth) });
+      pollFlights.delete(existingMirror.id);
       const customName = String(options?.name || '').trim();
       const customTags = Array.isArray(options?.tags) && options.tags.length ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
       const updatedAccounts = (state.accounts || []).map((account) => account.id === existingMirror.id
@@ -2655,6 +2726,7 @@ function registerIpc() {
         && account.providerId === 'antigravity' && account.cliAuthSource === 'snapshot' && account.cliFingerprint === identity.fingerprint);
       if (conflict) return { imported: 0, duplicate: true, name: conflict.name, state: migrateState(store.loadState()) };
       store.saveCredential(reloginId, '', { [SNAPSHOT_KEY]: JSON.stringify(entry.auth) });
+      pollFlights.delete(reloginId);
       const customName = String(options?.name || '').trim();
       const customTags = Array.isArray(options?.tags) ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
       const switchedAccount = Boolean(identity.fingerprint && target.cliFingerprint && identity.fingerprint !== target.cliFingerprint);
@@ -2685,6 +2757,7 @@ function registerIpc() {
     const existingMirror = (state.accounts || []).find((account) => account.providerId === 'antigravity' && account.cliAuthSource === 'live' && account.cliFingerprint === identity.fingerprint);
     if (existingMirror) {
       store.saveCredential(existingMirror.id, '', { [SNAPSHOT_KEY]: JSON.stringify(entry.auth) });
+      pollFlights.delete(existingMirror.id);
       const customName = String(options?.name || '').trim();
       const customTags = Array.isArray(options?.tags) && options.tags.length ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
       const updatedAccounts = (state.accounts || []).map((account) => account.id === existingMirror.id
@@ -2752,6 +2825,7 @@ function registerIpc() {
         && account.providerId === kind && account.cliAuthSource === 'snapshot' && account.cliFingerprint === identity.fingerprint);
       if (conflict) return { imported: 0, duplicate: true, name: conflict.name, state: migrateState(store.loadState()) };
       store.saveCredential(reloginId, '', { [SNAPSHOT_KEY]: JSON.stringify(auth) });
+      pollFlights.delete(reloginId);
       const customName = String(options?.name || '').trim();
       const customTags = Array.isArray(options?.tags) ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
       const switchedAccount = Boolean(identity.fingerprint && target.cliFingerprint && identity.fingerprint !== target.cliFingerprint);
@@ -2783,6 +2857,7 @@ function registerIpc() {
     const existingMirror = (state.accounts || []).find((account) => account.providerId === kind && account.cliAuthSource !== 'snapshot' && account.cliFingerprint === identity.fingerprint);
     if (existingMirror) {
       store.saveCredential(existingMirror.id, '', { [SNAPSHOT_KEY]: JSON.stringify(auth) });
+      pollFlights.delete(existingMirror.id);
       const customName = String(options?.name || '').trim();
       const customTags = Array.isArray(options?.tags) && options.tags.length ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
       const updatedAccounts = (state.accounts || []).map((account) => account.id === existingMirror.id
@@ -3213,6 +3288,7 @@ function registerIpc() {
       const conflict = (state.accounts || []).find((account) => account.id !== reloginId && account.providerId === 'copilot' && account.cliAuthSource === 'snapshot' && account.cliFingerprint === identity.fingerprint);
       if (conflict) return { imported: 0, duplicate: true, name: conflict.name, state: migrateState(store.loadState()) };
       store.saveCredential(reloginId, '', { [SNAPSHOT_KEY]: JSON.stringify(entry.auth) });
+      pollFlights.delete(reloginId);
       const customName = String(options?.name || '').trim();
       const customTags = Array.isArray(options?.tags) ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
       const nextIdentity = (!target.identity || target.identity.startsWith('…')) ? (identity.display || target.identity) : target.identity;
@@ -3329,6 +3405,7 @@ function registerIpc() {
       const conflict = (state.accounts || []).find((account) => account.id !== reloginId && account.providerId === 'kimi-subscription' && account.cliAuthSource === 'snapshot' && account.cliFingerprint === identity.fingerprint);
       if (conflict) return { imported: 0, duplicate: true, name: conflict.name, state: migrateState(store.loadState()) };
       store.saveCredential(reloginId, '', { [SNAPSHOT_KEY]: JSON.stringify(entry.auth) });
+      pollFlights.delete(reloginId);
       // 账号名 / 标签允许在重登弹窗里顺手改（留空 / 未传则保留原值）
       const customName = String(options?.name || '').trim();
       const customTags = Array.isArray(options?.tags) ? options.tags.map((tag) => String(tag).trim()).filter(Boolean) : null;
@@ -3458,6 +3535,7 @@ function registerIpc() {
       }
       const previous = readProviderUsageAuth(reloginId);
       store.clearCredentialValue(reloginId);
+      pollFlights.delete(reloginId);
       saveProviderUsageAuth(reloginId, config, null, previous?.connectedAt, entry.cookies);
       clearProviderUsageCache(reloginId);
       const customName = String(options?.name || '').trim();

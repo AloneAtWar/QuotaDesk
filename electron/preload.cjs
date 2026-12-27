@@ -7,6 +7,11 @@ contextBridge.exposeInMainWorld('quotaDesk', {
   saveCredential: (accountId, credential, variables) => ipcRenderer.invoke('credential:save', { accountId, credential, variables }),
   deleteCredential: (accountId) => ipcRenderer.invoke('credential:delete', accountId),
   pollAll: () => ipcRenderer.invoke('quota:poll-all'),
+  onPollProgress: (callback) => {
+    const listener = (_event, result) => callback(result);
+    ipcRenderer.on('quota:progress', listener);
+    return () => ipcRenderer.removeListener('quota:progress', listener);
+  },
   pollAccount: (accountId) => ipcRenderer.invoke('quota:poll-account', accountId),
   getHistory: (accountId) => ipcRenderer.invoke('history:get', accountId),
   getRemoteViewStatus: () => ipcRenderer.invoke('remote:get-status'),

@@ -653,12 +653,35 @@ function MeterBar({ meter, compact = false }) {
 
 function TagPill({ children, tone = '', title }) { return <span className={`tag-pill ${tone}`} title={title}>{children}</span>; }
 
-function AccountIdentity({ account, provider }) {
-  return <div className="account-identity">
+const queryDuration = (ms) => Number.isFinite(ms) && ms >= 0
+  ? (ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} 秒`) : '';
+
+const queryHint = (account) => {
+  const duration = queryDuration(account?.lastQueryMs);
+  if (!duration) return '';
+  const stamp = account.lastChecked ? formatChartStamp(account.lastChecked) : '';
+  return `上次查询 ${stamp} · 耗时 ${duration}（含排队、续期和重试）`;
+};
+
+// 查询进度只用于展示，不参与设置保存、账号编辑或历史图读取。
+const previewAccounts = (accounts, updates) => {
+  if (!updates?.length || !accounts) return accounts;
+  const byId = new Map(updates.map((item) => [item.id, item]));
+  return accounts.map((account) => {
+    const update = byId.get(account.id);
+    if (!update || account.disabled) return account;
+    return { ...account, ...update };
+  });
+};
+
+function AccountIdentity({ account, provider, lastQuery = account }) {
+  const subtitle = account.identity ? `${provider?.name} · ${account.identity}` : (provider?.name || '');
+  const hint = !account.disabled ? queryHint(lastQuery) : '';
+  return <div className="account-identity" title={hint || undefined}>
     <Logo provider={provider} />
     <div className="account-copy">
-      <div className="account-title-line"><strong title={account.name}>{account.name}</strong>{account.tags?.slice(0, 2).map((tag) => <TagPill key={tag}>{tag}</TagPill>)}</div>
-      <span title={account.identity ? `${provider?.name} · ${account.identity}` : (provider?.name || '')}>{account.identity ? `${provider?.name} · ${account.identity}` : provider?.name}</span>
+      <div className="account-title-line"><strong title={[account.name, hint].filter(Boolean).join('\n')}>{account.name}</strong>{account.tags?.slice(0, 2).map((tag) => <TagPill key={tag}>{tag}</TagPill>)}</div>
+      <span title={[subtitle, hint].filter(Boolean).join('\n')}>{subtitle}</span>
     </div>
   </div>;
 }
@@ -888,7 +911,7 @@ function WindowsView({ accounts, providers, reminderRules, embedded = false, onO
         const relogin = account.authStatus === 'reauth_required' ? reloginChannel(provider, account) : null;
         const expiryNotice = !relogin ? claudeExpiryNotice(account, provider) : null;
         return <div className="account-window-row clickable" key={account.id} data-history-source={account.id} role="button" tabIndex={0} title="点击查看额度趋势" onClick={(event) => onOpenHistory?.(account, event.currentTarget)} onKeyDown={(event) => { if (event.key === 'Enter') onOpenHistory?.(account, event.currentTarget); }}>
-          <div className="account-side"><AccountIdentity account={account} provider={provider} /><div className={`account-status ${account.status}`}><span className="status-dot" />{account.status === 'warning' ? '需处理' : '正常'}<small>{formatChecked(account.lastChecked)}</small></div>{relogin && (onRelogin ? <button type="button" className="text-button relogin-link" title={relogin.title} onClick={(event) => { event.stopPropagation(); onRelogin(account); }}><RefreshCw size={11} />{relogin.action}</button> : <span className="text-button relogin-link is-static" title={relogin.title}><RefreshCw size={11} />{relogin.action}</span>)}{expiryNotice && (onRelogin ? <button type="button" className="text-button expiry-link" title={expiryNotice.title} onClick={(event) => { event.stopPropagation(); onRelogin(account); }}><Clock3 size={11} />{expiryNotice.label}</button> : <span className="text-button expiry-link is-static" title={expiryNotice.titleReadOnly}><Clock3 size={11} />{expiryNotice.label}</span>)}<AccountRuleMarks account={account} rules={reminderRules} /></div>
+          <div className="account-side"><AccountIdentity account={account} provider={provider} /><div className={`account-status ${account.status}`} title={queryHint(account) || undefined}><span className="status-dot" />{account.status === 'warning' ? '需处理' : '正常'}<small>{formatChecked(account.lastChecked)}</small></div>{relogin && (onRelogin ? <button type="button" className="text-button relogin-link" title={relogin.title} onClick={(event) => { event.stopPropagation(); onRelogin(account); }}><RefreshCw size={11} />{relogin.action}</button> : <span className="text-button relogin-link is-static" title={relogin.title}><RefreshCw size={11} />{relogin.action}</span>)}{expiryNotice && (onRelogin ? <button type="button" className="text-button expiry-link" title={expiryNotice.title} onClick={(event) => { event.stopPropagation(); onRelogin(account); }}><Clock3 size={11} />{expiryNotice.label}</button> : <span className="text-button expiry-link is-static" title={expiryNotice.titleReadOnly}><Clock3 size={11} />{expiryNotice.label}</span>)}<AccountRuleMarks account={account} rules={reminderRules} /></div>
           <div className="account-meters">{account.windows.map((meter) => <MeterBar key={meter.key} meter={meter} />)}</div>
         </div>;
       })}</div>
@@ -2105,7 +2128,7 @@ function HistoryViewTabs({ tabs, view, onChange, domId, panelId, onToast, animat
   </div>;
 }
 
-function HistoryView({ account, provider, onBack, onProviderUsageState, settings, setSettings, readOnly = false, wasteWindowsOverride, onToast }) {
+function HistoryView({ account, lastQuery = account, provider, onBack, onProviderUsageState, settings, setSettings, readOnly = false, wasteWindowsOverride, onToast }) {
   const [points, setPoints] = useState(null);
   const [hiddenKeys, setHiddenKeys] = useState([]);
   const [view, setView] = useState('trend');
@@ -2244,7 +2267,7 @@ function HistoryView({ account, provider, onBack, onProviderUsageState, settings
     <section className="surface-section">
       <div className="history-head">
         {onBack && <button type="button" className="back-button" onClick={onBack} title="返回看板" aria-label="返回看板"><ChevronLeft size={15} /></button>}
-        <AccountIdentity account={account} provider={provider} />
+        <AccountIdentity account={account} provider={provider} lastQuery={lastQuery} />
         {account.disabled && <span className="history-disabled-tag"><CircleStop size={12} /> 已停用 · {formatDisabledDate(account.disabledAt)}</span>}
         <HistoryPeriodPicker period={localPeriod} onChange={applyHeaderPeriod} />
         <HistoryViewTabs tabs={historyTabs} view={view} onChange={changeView} domId={historyDomId} panelId={historyPanelId} onToast={onToast} animate={motionAllowed(settings?.historyTabAnimation)} />
@@ -2368,13 +2391,13 @@ function OverviewCard({ account, provider, feedback, onOpenHistory, onRelogin, o
       <div className="card-actions">
         {relogin
           ? (onRelogin
-            ? <button type="button" className={`card-status-icon ${account.status} relogin`} title={relogin.title} aria-label={`${relogin.action}登录 ${account.name}`} onClick={(event) => { event.stopPropagation(); onRelogin(account); }}><AlertCircle size={14} /></button>
-            : <span className={`card-status-icon ${account.status}`} title={relogin.title}><AlertCircle size={14} /></span>)
+            ? <button type="button" className={`card-status-icon ${account.status} relogin`} title={[relogin.title, queryHint(account)].filter(Boolean).join('\n')} aria-label={`${relogin.action}登录 ${account.name}`} onClick={(event) => { event.stopPropagation(); onRelogin(account); }}><AlertCircle size={14} /></button>
+            : <span className={`card-status-icon ${account.status}`} title={[relogin.title, queryHint(account)].filter(Boolean).join('\n')}><AlertCircle size={14} /></span>)
           : expiryNotice
             ? (onRelogin
-              ? <button type="button" className="card-status-icon expiring relogin" title={expiryNotice.title} aria-label={`${expiryNotice.label} ${account.name}`} onClick={(event) => { event.stopPropagation(); onRelogin(account); }}><Clock3 size={14} /></button>
-              : <span className="card-status-icon expiring" title={expiryNotice.titleReadOnly}><Clock3 size={14} /></span>)
-            : <span className={`card-status-icon ${account.status}`} title={account.status === 'warning' ? (account.lastError || '连接检查失败') : (feedback?.message || `连接正常 · ${account.windows.length} 个额度窗口`)}>{account.status === 'warning' ? <AlertCircle size={14} /> : <ShieldCheck size={14} />}</span>}
+              ? <button type="button" className="card-status-icon expiring relogin" title={[expiryNotice.title, queryHint(account)].filter(Boolean).join('\n')} aria-label={`${expiryNotice.label} ${account.name}`} onClick={(event) => { event.stopPropagation(); onRelogin(account); }}><Clock3 size={14} /></button>
+              : <span className="card-status-icon expiring" title={[expiryNotice.titleReadOnly, queryHint(account)].filter(Boolean).join('\n')}><Clock3 size={14} /></span>)
+            : <span className={`card-status-icon ${account.status}`} title={[account.status === 'warning' ? (account.lastError || '连接检查失败') : (feedback?.message || `连接正常 · ${account.windows.length} 个额度窗口`), queryHint(account)].filter(Boolean).join('\n')}>{account.status === 'warning' ? <AlertCircle size={14} /> : <ShieldCheck size={14} />}</span>}
       </div>
     </div>
     <div className="overview-body">
@@ -2819,19 +2842,21 @@ function SharedSettingsPanel({ variant = 'desktop', desktopSection = 'all', show
   </div>;
 }
 
-function AccountRow({ account, provider, testing, onEdit, onTest, onToggleDisabled, onDelete }) {
+function AccountRow({ account, lastQuery = account, provider, testing, onEdit, onTest, onToggleDisabled, onDelete }) {
   const warning = !account.disabled && account.status === 'warning';
+  const timingHint = !account.disabled ? queryHint(lastQuery) : '';
+  const detailHint = account.disabled ? `停用于 ${formatDisabledDate(account.disabledAt)}，历史数据保留中` : warning ? (account.lastError || '') : '';
   return <div className={`settings-account${account.disabled ? ' disabled' : ''}`}>
     <Logo provider={provider} size="sm" />
-    <div>
-      <b title={account.name}>{account.name}</b>
-      <small className={warning ? 'warning-copy' : ''} title={account.disabled ? `停用于 ${formatDisabledDate(account.disabledAt)}，历史数据保留中` : warning ? (account.lastError || '') : ''}>{account.disabled ? `已停用 · ${formatDisabledDate(account.disabledAt)}` : warning ? account.lastError : `${provider?.name} · ${account.windows.length} 个额度窗口`}</small>
+    <div title={timingHint || undefined}>
+      <b title={[account.name, timingHint].filter(Boolean).join('\n')}>{account.name}</b>
+      <small className={warning ? 'warning-copy' : ''} title={[detailHint, timingHint].filter(Boolean).join('\n') || undefined}>{account.disabled ? `已停用 · ${formatDisabledDate(account.disabledAt)}` : warning ? account.lastError : `${provider?.name} · ${account.windows.length} 个额度窗口`}</small>
     </div>
     <button className="row-icon-button" title="编辑账号" aria-label={`编辑 ${account.name}`} onClick={() => onEdit(account)}><Pencil size={13} /></button>
     <button className={`row-icon-button ${account.disabled ? 'play' : 'stop'}`} title={account.disabled ? '启用账号：恢复巡检并接续历史' : '停用账号：停止巡检，历史保留，可随时启用'} aria-label={`${account.disabled ? '启用' : '停用'} ${account.name}`} onClick={() => onToggleDisabled(account)}>{account.disabled ? <Play size={13} /> : <Square size={13} />}</button>
     <button className="row-icon-button danger" title="删除账号" aria-label={`删除 ${account.name}`} onClick={() => onDelete(account)}><Trash2 size={13} /></button>
-    {!account.disabled && <button className="row-icon-button" disabled={testing} title="刷新" aria-label={`刷新 ${account.name} 额度`} onClick={() => onTest(account)}><RefreshCw size={13} className={testing ? 'spinning' : ''} /></button>}
-    <span className={`status-dot ${account.disabled ? 'disabled' : account.status}`} />
+    {!account.disabled && <button className="row-icon-button" disabled={testing} title={['刷新', timingHint].filter(Boolean).join('\n')} aria-label={`刷新 ${account.name} 额度`} onClick={() => onTest(account)}><RefreshCw size={13} className={testing ? 'spinning' : ''} /></button>}
+    <span className={`status-dot ${account.disabled ? 'disabled' : account.status}`} title={timingHint || undefined} />
   </div>;
 }
 
@@ -2981,7 +3006,7 @@ function SettingsDrawer({ variant = 'desktop', accounts, providers, settings, se
     {
       id: 'accounts', category: 'accounts', title: '账号与凭据', icon: ShieldCheck,
       summary: `${accounts.length} 个账号 · ${accounts.filter((account) => !account.disabled).length} 个启用`,
-      content: <section className="drawer-section"><button type="button" className="settings-add-row" onClick={() => openModal('account')}><Plus size={14} /> 添加账号</button><div className="settings-list settings-accounts-list">{accounts.length === 0 && <div className="settings-empty">还没有账号</div>}{accounts.map((account) => <AccountRow key={account.id} account={account} provider={providers.find((item) => item.id === account.providerId)} testing={testingAccountId === account.id} onEdit={(item) => openModal({ type: 'account-edit', account: item })} onTest={onTestAccount} onToggleDisabled={onToggleAccountDisabled} onDelete={onDeleteAccount} />)}</div>{window.quotaDesk?.scanCcswitchImport && <button className="outline-button full drawer-import-button" onClick={() => openModal('import-ccswitch')}><Download size={14} /> 从 cc-switch 导入账号</button>}</section>,
+      content: <section className="drawer-section"><button type="button" className="settings-add-row" onClick={() => openModal('account')}><Plus size={14} /> 添加账号</button><div className="settings-list settings-accounts-list">{accounts.length === 0 && <div className="settings-empty">还没有账号</div>}{accounts.map((account) => <AccountRow key={account.id} lastQuery={runtime?.pollProgress?.find((item) => item.id === account.id)} account={account} provider={providers.find((item) => item.id === account.providerId)} testing={testingAccountId === account.id} onEdit={(item) => openModal({ type: 'account-edit', account: item })} onTest={onTestAccount} onToggleDisabled={onToggleAccountDisabled} onDelete={onDeleteAccount} />)}</div>{window.quotaDesk?.scanCcswitchImport && <button className="outline-button full drawer-import-button" onClick={() => openModal('import-ccswitch')}><Download size={14} /> 从 cc-switch 导入账号</button>}</section>,
     },
     {
       id: 'providers', category: 'accounts', title: '厂商适配', icon: LayoutGrid,
@@ -3658,13 +3683,16 @@ function WidgetApp() {
     let unsubscribe;
     window.quotaDesk?.loadState().then((state) => {
       if (!state) return;
-      setAccounts(state.accounts || []);
+      setAccounts(previewAccounts(state.accounts || [], state.runtime?.pollProgress));
       if (state.providers?.length) setProviders(state.providers);
       if (state.settings) setSettings(state.settings);
     });
-    if (window.quotaDesk) unsubscribe = window.quotaDesk.onStateUpdated((state) => { setAccounts(state.accounts || []); setProviders(state.providers || []); setSettings(state.settings || {}); });
+    if (window.quotaDesk) unsubscribe = window.quotaDesk.onStateUpdated((state) => { setAccounts(previewAccounts(state.accounts || [], state.runtime?.pollProgress)); setProviders(state.providers || []); setSettings(state.settings || {}); });
     return () => unsubscribe?.();
   }, []);
+  useEffect(() => window.quotaDesk?.onPollProgress?.((result) => {
+    setAccounts((old) => previewAccounts(old, [result]));
+  }), []);
   const lastWheelAt = useRef(0);
   // 停用账号不在浮窗轮播：只统计未停用的；全部停用时显示占位（和「还没有账号」的占位区分开）
   const activeAccounts = (accounts || []).filter((item) => !item.disabled);
@@ -6513,6 +6541,13 @@ function App() {
     if (message) setToast({ id: Date.now(), ok: false, message });
   }, [setToast]);
   const [runtime, setRuntime] = useState({ running: Boolean(bridge), checking: false, nextPollAt: null });
+  useEffect(() => bridge?.onPollProgress?.((result) => {
+    setRuntime((old) => ({
+      ...old,
+      pollProgress: [...(old.pollProgress || []).filter((item) => item.id !== result.id), result],
+    }));
+  }), [bridge]);
+  const displayedAccounts = useMemo(() => previewAccounts(accounts, runtime.pollProgress), [accounts, runtime.pollProgress]);
   const [testingAccountId, setTestingAccountId] = useState(null);
   const [testResults, setTestResults] = useState({});
   const [tick, setTick] = useState(0);
@@ -6872,7 +6907,7 @@ function App() {
   });
 
   const appShellControls = <>
-    <span className="last-checked" title={inLocalUsageView ? '最后一次本机用量扫描时间' : inWasteView ? '最后一次历史周期读取时间' : '最后一次额度检查时间'}><Clock3 size={11} />{inLocalUsageView ? (localUsageMeta?.lastScannedAt ? formatChecked(localUsageMeta.lastScannedAt) : '未扫描') : inWasteView ? (wasteMeta?.loadedAt ? formatChecked(wasteMeta.loadedAt) : '未读取') : formatChecked(lastSync)}</span>
+    <span className="last-checked" title={inLocalUsageView ? '最后一次本机用量扫描时间' : inWasteView ? '最后一次历史周期读取时间' : '最后一次额度检查时间'}><Clock3 size={11} />{inLocalUsageView ? (localUsageMeta?.lastScannedAt ? formatChecked(localUsageMeta.lastScannedAt) : '未扫描') : inWasteView ? (wasteMeta?.loadedAt ? formatChecked(wasteMeta.loadedAt) : '未读取') : runtime.checking && runtime.pollTotal ? `已查询 ${runtime.pollProgress?.length || 0}/${runtime.pollTotal}` : formatChecked(lastSync)}</span>
     {update && ['available', 'downloading', 'downloaded', 'error'].includes(update.status) && !(update.status === 'available' && update.version && update.version === settings.ignoredUpdateVersion) && <button className={`update-badge ${update.status}`} onClick={() => setUpdateOpen(true)} title="查看版本更新"><Download size={11} />{update.status === 'available' && `v${update.version} 可更新`}{update.status === 'downloading' && `下载中 ${update.percent || 0}%`}{update.status === 'downloaded' && '重启升级'}{update.status === 'error' && '更新失败'}</button>}
     <button className="control-solo" onClick={handleGlobalRefresh} disabled={refreshing || (inWasteView && wasteMeta?.loading)} title={inLocalUsageView ? '重新扫描本机用量' : inWasteView ? '重新读取历史浪费' : '立即刷新全部账号'} aria-label={inLocalUsageView ? '重新扫描本机用量' : inWasteView ? '重新读取历史浪费' : '立即刷新全部账号'}><RefreshCw size={13} className={refreshing || (inLocalUsageView && localUsageMeta?.scanning) || (inWasteView && wasteMeta?.loading) ? 'spinning' : ''} /></button>
     <ViewMenu current={overviewMode} onChange={(key) => { setHistoryAccountId(null); setLocalUsageSource(null); setOverviewMode(key); }} open={viewMenuOpen} onOpenChange={setViewMenuOpen} />
@@ -6909,9 +6944,9 @@ function App() {
         const result = await bridge.applyCcswitchImport(keys);
         if (result?.state) { setAccounts(result.state.accounts || []); setProviders(result.state.providers || []); setLastSync(result.state.lastSync || new Date().toISOString()); if (result.state.runtime) setRuntime(result.state.runtime); }
         setToast({ id: Date.now(), ok: result?.imported > 0, message: result?.imported > 0 ? `已从 cc-switch 导入 ${result.imported} 个账号` : '没有导入新账号（凭据都已存在）' });
-      }} onDeleteAccount={deleteAccount} onFinish={finishOnboarding} /> : accounts.length === 0 ? <EmptyWorkspace onAddAccount={() => setModal('account')} onOpenSettings={() => setSettingsOpen(true)} onImport={window.quotaDesk?.scanCcswitchImport ? () => setModal('import-ccswitch') : undefined} /> : historyAccount ? <HistoryView account={historyAccount} provider={providers.find((item) => item.id === historyAccount.providerId)} onBack={closeHistory} onProviderUsageState={applyProviderUsageState} settings={settings} setSettings={setSettings} onToast={setToast} /> : <StatusView accounts={accounts} providers={providers} reminderRules={settings.alerts === false ? [] : settings.reminderRules} mode={overviewMode} onModeChange={setOverviewMode} runtime={runtime} onTestAccount={testAccount} testingAccountId={testingAccountId} testResults={testResults} onOpenSettings={() => setSettingsOpen(true)} lastSync={lastSync} onRefresh={refreshAll} refreshing={refreshing} onOpenHistory={openHistory} onReorderAccounts={reorderAccounts} sortWeights={{ fiveHourRemaining: settings.periodSort5hRemaining, otherRemaining: settings.periodSortLongRemaining }} onRelogin={(account) => { const provider = providers.find((item) => item.id === account.providerId); const kind = reloginChannel(provider, account)?.kind || 'kimi'; if (kind === 'account-edit') setModal({ type: 'account-edit', account }); else setModal({ type: `${kind}-relogin`, account }); }} />}</ErrorBoundary></div>
+      }} onDeleteAccount={deleteAccount} onFinish={finishOnboarding} /> : accounts.length === 0 ? <EmptyWorkspace onAddAccount={() => setModal('account')} onOpenSettings={() => setSettingsOpen(true)} onImport={window.quotaDesk?.scanCcswitchImport ? () => setModal('import-ccswitch') : undefined} /> : historyAccount ? <HistoryView account={historyAccount} lastQuery={runtime.pollProgress?.find((item) => item.id === historyAccount.id)} provider={providers.find((item) => item.id === historyAccount.providerId)} onBack={closeHistory} onProviderUsageState={applyProviderUsageState} settings={settings} setSettings={setSettings} onToast={setToast} /> : <StatusView accounts={displayedAccounts} providers={providers} reminderRules={settings.alerts === false ? [] : settings.reminderRules} mode={overviewMode} onModeChange={setOverviewMode} runtime={runtime} onTestAccount={testAccount} testingAccountId={testingAccountId} testResults={testResults} onOpenSettings={() => setSettingsOpen(true)} lastSync={lastSync} onRefresh={refreshAll} refreshing={refreshing} onOpenHistory={openHistory} onReorderAccounts={reorderAccounts} sortWeights={{ fiveHourRemaining: settings.periodSort5hRemaining, otherRemaining: settings.periodSortLongRemaining }} onRelogin={(account) => { const provider = providers.find((item) => item.id === account.providerId); const kind = reloginChannel(provider, account)?.kind || 'kimi'; if (kind === 'account-edit') setModal({ type: 'account-edit', account }); else setModal({ type: `${kind}-relogin`, account }); }} />}</ErrorBoundary></div>
     </main>
-    {settings.showUpcomingRefresh !== false && !inUsageView && !onboardOpen && !historyAccount && accounts.length > 0 && <UpcomingRefreshBar accounts={accounts} providers={providers} onOpenHistory={openHistory} />}
+    {settings.showUpcomingRefresh !== false && !inUsageView && !onboardOpen && !historyAccount && accounts.length > 0 && <UpcomingRefreshBar accounts={displayedAccounts} providers={providers} onOpenHistory={openHistory} />}
     {settingsOpen && <SettingsDrawer accounts={accounts} providers={providers} settings={settings} setSettings={setSettings} onClose={() => setSettingsOpen(false)} openModal={setModal} onDeleteAccount={deleteAccount} onToggleAccountDisabled={toggleAccountDisabled} onTestAccount={testAccount} testingAccountId={testingAccountId} onEditProvider={editProvider} onUpdateAccountWidgetOrder={updateAccountWidgetOrder} onFocusWidgetAccount={focusWidgetAccount} autoLaunch={autoLaunch} onToggleAutoLaunch={toggleAutoLaunch} appVersion={appVersion} update={update} onOpenUpdate={() => setUpdateOpen(true)} onCheckUpdate={onCheckUpdate} onClearHistory={clearHistory} runtime={runtime} onExportData={exportData} onImportData={importData} dataBusy={dataBusy} onViewUsageArchive={(source) => { setSettingsOpen(false); setHistoryAccountId(null); setOverviewMode('local-usage'); setLocalUsageSource(source); }} onReopenOnboarding={() => { setSettingsOpen(false); setHistoryAccountId(null); setOnboardOpen(true); }} onOpenDevTools={bridge?.toggleDevTools ? () => bridge.toggleDevTools() : null} />}
     {confirmState && <ConfirmModal confirm={confirmState} onClose={() => setConfirmState(null)} />}
     {updateOpen && update && <UpdateModal update={update} version={appVersion} onIgnore={ignoreUpdate} onClose={() => setUpdateOpen(false)} />}
