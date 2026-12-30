@@ -1,9 +1,10 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, Info, RefreshCw, Trash2 } from 'lucide-react';
-import { accountWasteWindows, AGY_POOL_7D_RE, buildWasteReport, createWasteRange, formatWasteAccountLabel, formatWasteAmount, formatWasteDate, formatWastePercent, loadWasteArchives, wasteWindowLabel, WASTE_RANGES } from '../waste-statistics';
+import { accountWasteWindows, AGY_POOL_7D_RE, buildWasteReport, createWasteRange, formatWasteAccountLabel, formatWasteAmount, formatWasteDate, formatWasteDateRange, formatWastePercent, loadWasteArchives, wasteWindowLabel, WASTE_RANGES } from '../waste-statistics';
 import { ResizeHandle, useResizableHeight } from '../resize-handle';
 
-const cycleDates = (cycle) => `${formatWasteDate(cycle.from, true)} → ${formatWasteDate(cycle.end, true)}`;
+const cycleDates = (cycle) => formatWasteDateRange(cycle.from, cycle.end);
+const FOOTNOTE_RULE_TITLE = '仅可靠且完整自然结束的周期计入统计；提前重置、中途回满及余段与观测断档记录不计入。累计浪费以各周期总额度为 1 份归一化相加（周额度含 7 天池，每池各记 1 份）；平均浪费按有效周期等权计算，不代表金额或 Token。';
 const exclusionReason = (cycle) => {
   if (cycle.kind === 'early') return cycle.remaining != null && cycle.remaining <= 5 ? '已用尽后提前重置，未计入' : '提前重置时间，未计入';
   if (cycle.kind === 'short') return '改期后周期不足，未计入';
@@ -134,6 +135,13 @@ export default function WasteOverviewView({ accounts, providers, Logo, api = win
   const changeRange = (value) => { setMonths(Number(value)); setRangeNow(new Date()); setSelectedId(null); setExpandedId(null); };
   const accountById = (id) => accounts.find((account) => account.id === id);
   const providerFor = (account) => providers.find((provider) => provider.id === account?.providerId);
+  const renderCycleRow = (cycle) => <div key={`${cycle.window}:${cycle.kind}:${cycle.from}:${cycle.end}`} className={`global-waste-cycle-row${cycle.counted ? '' : ' excluded'}`}>
+    <span title={[cycleDates(cycle), legacyRefillNote(cycle)].filter(Boolean).join('\n')}>
+      {cycleDates(cycle)}
+      <small>{cycle.counted ? '自然结束' : exclusionReason(cycle)}{cycleWindowNote(cycle)}{cycle.refill ? ` · ${legacyRefillNote(cycle)}` : ''}</small>
+    </span>
+    <b>{cycleValue(cycle)}</b>
+  </div>;
   return <section className="surface-section global-waste-page" aria-label="全局额度浪费" aria-busy={data.loading}>
     <div className="global-waste-page-head">
       <div><small>{range.dateLabel} · 全部账号</small></div>
@@ -159,10 +167,19 @@ export default function WasteOverviewView({ accounts, providers, Logo, api = win
               {detail.accounts.map((entry) => {
                 const account = accountById(entry.accountId);
                 const accountLabel = formatWasteAccountLabel(account, entry.accountId);
+                const countedCycles = entry.countedCycles || entry.cycles.filter((cycle) => cycle.counted);
+                const excludedCycles = entry.excludedCycles || entry.cycles.filter((cycle) => !cycle.counted);
                 return <Fragment key={entry.accountId}><tr>
                   <td><button type="button" className="global-waste-account-toggle" aria-expanded={expandedId === entry.accountId} aria-label={`${accountLabel}，查看周期明细`} onClick={() => setExpandedId(expandedId === entry.accountId ? null : entry.accountId)}>{Logo && <Logo provider={providerFor(account)} size="sm" interactive={false} />}<strong title={accountLabel}>{accountLabel}</strong></button></td>
                   <td>{formatWasteAmount(entry.total)} <small>份</small></td><td>{formatWastePercent(entry.share)}</td><td><button type="button" className="global-waste-expand" aria-expanded={expandedId === entry.accountId} aria-label={`${expandedId === entry.accountId ? '收起' : '展开'} ${accountLabel} 的周期`} onClick={() => setExpandedId(expandedId === entry.accountId ? null : entry.accountId)}><ChevronDown size={13} /></button></td>
-                </tr>{expandedId === entry.accountId && <tr><td colSpan={4} className="global-waste-cycle-cell"><div className="global-waste-cycles"><small>{entry.count} 个有效周期 · 按实际周期结束日期归入本范围</small>{entry.cycles.map((cycle) => <div key={`${cycle.window}:${cycle.kind}:${cycle.end}`} className={!cycle.counted ? 'excluded' : ''}><span title={[cycleDates(cycle), legacyRefillNote(cycle)].filter(Boolean).join('\n')}>{cycleDates(cycle)}<small>{cycle.counted ? '自然结束' : exclusionReason(cycle)}{cycleWindowNote(cycle)}{cycle.refill ? ` · ${legacyRefillNote(cycle)}` : ''}</small></span><b>{cycleValue(cycle)}</b></div>)}</div></td></tr>}</Fragment>;
+                </tr>{expandedId === entry.accountId && <tr><td colSpan={4} className="global-waste-cycle-cell"><div className="global-waste-cycles">
+                  <small>{entry.count} 个有效周期（合计 {formatWasteAmount(entry.total)} 份）· 按实际周期结束日期归入</small>
+                  {countedCycles.map(renderCycleRow)}
+                  {excludedCycles.length > 0 && <details className="global-waste-cycles-excluded">
+                    <summary>另有 {excludedCycles.length} 条未计入统计</summary>
+                    <div>{excludedCycles.map(renderCycleRow)}</div>
+                  </details>}
+                </div></td></tr>}</Fragment>;
               })}
               {!detail.accounts.length && <tr><td colSpan={4} className="global-waste-empty">{detail.count ? '这些已结束周期没有浪费。' : '暂无可靠记录，不能确认此范围的浪费。'}</td></tr>}
             </tbody></table>
@@ -170,15 +187,15 @@ export default function WasteOverviewView({ accounts, providers, Logo, api = win
         </section>
 
         <div className="global-waste-footnote">
-          <Info size={11} /><span>仅可靠且完整自然结束的周期计入统计；提前重置与中途回满及余段不计入；周额度含 7 天池（每池各记 1 份）</span>
+          <Info size={11} tabIndex={0} aria-label={FOOTNOTE_RULE_TITLE} title={FOOTNOTE_RULE_TITLE} />
+          <span title={FOOTNOTE_RULE_TITLE}>{windowKey === 'weekly' ? '仅完整自然结束的可靠周期计入（周额度含 7 天池）' : '仅完整自然结束的可靠周期计入'}</span>
           {detail.excluded.length > 0 && <details className="global-waste-excluded">
             <summary>{detail.excluded.length} 条记录未计入统计</summary>
-            <div>{detail.excluded.map((cycle) => <div key={`${cycle.accountId}:${cycle.window}:${cycle.kind}:${cycle.end}`}>
-              <span>{formatWasteAccountLabel(accountById(cycle.accountId), cycle.accountId)} · {formatWasteDate(cycle.end, true)}{cycleWindowNote(cycle)}<small>{exclusionReason(cycle)}</small></span>
+            <div>{detail.excluded.map((cycle) => <div key={`${cycle.accountId}:${cycle.window}:${cycle.kind}:${cycle.from}:${cycle.end}`}>
+              <span>{formatWasteAccountLabel(accountById(cycle.accountId), cycle.accountId)} · {cycleDates(cycle)}{cycleWindowNote(cycle)}<small>{exclusionReason(cycle)}</small></span>
               <b>{cycleValue(cycle)}</b>
             </div>)}</div>
           </details>}
-          <Info size={11} tabIndex={0} aria-label="累计浪费以各周期总额度为一份归一化相加；平均浪费按有效周期等权计算；不代表金额或 Token。" title="累计浪费以各周期总额度为 1 份归一化相加；平均浪费按有效周期等权计算，不代表金额或 Token。" />
         </div>
       </>}
   </section>;

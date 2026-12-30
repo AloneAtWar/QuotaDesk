@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { accountWasteWindows, buildWasteReport, createWasteRange, formatWasteAccountLabel, loadWasteArchives, wasteWindowLabel } from '../src/waste-statistics.js';
+import { accountWasteWindows, buildWasteReport, createWasteRange, formatWasteAccountLabel, formatWasteDateRange, loadWasteArchives, wasteWindowLabel } from '../src/waste-statistics.js';
 
 const now = new Date(2026, 9, 8, 12, 40);
 const range = createWasteRange(1, now);
@@ -81,6 +81,20 @@ test('only reliable natural cycles count, including valid zero-waste cycles in t
   assert.equal(report.count, 2);
   assert.equal(report.excluded.length, 8);
   assert.equal(report.accounts[0].cycles.length, 10);
+  assert.equal(report.accounts[0].countedCycles.length, 2);
+  assert.equal(report.accounts[0].excludedCycles.length, 8);
+  assert.ok(report.accounts[0].countedCycles.every((item) => item.counted));
+  assert.ok(report.accounts[0].excludedCycles.every((item) => !item.counted));
+});
+
+test('formatWasteDateRange includes HH:MM when start and end fall on the same local day', () => {
+  const from = new Date(2026, 11, 28, 3, 16);
+  const sameDayEnd = new Date(2026, 11, 28, 21, 28);
+  const nextDayEnd = new Date(2026, 11, 29, 9, 5);
+  assert.equal(formatWasteDateRange(from, sameDayEnd), '2026/12/28 03:16 → 21:28');
+  assert.equal(formatWasteDateRange(from, nextDayEnd), '2026/12/28 → 2026/12/29');
+  assert.equal(formatWasteDateRange(null, nextDayEnd), '— → 2026/12/29');
+  assert.equal(formatWasteDateRange('', ''), '— → —');
 });
 
 test('formatWasteAccountLabel appends identity when distinct from account name', () => {
