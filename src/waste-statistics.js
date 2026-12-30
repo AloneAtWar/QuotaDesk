@@ -45,12 +45,23 @@ const monthsBefore = (date, months) => {
   return new Date(target.getFullYear(), target.getMonth(), Math.min(date.getDate(), lastDay));
 };
 
+const formatWasteTime = (date) => `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+
 export const formatWasteDate = (value, withYear = false) => {
   if (value == null || value === '') return '—';
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return '—';
   const day = `${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')}`;
   return withYear ? `${date.getFullYear()}/${day}` : day;
+};
+
+export const formatWasteDateRange = (from, end) => {
+  const startText = formatWasteDate(from, true);
+  const endText = formatWasteDate(end, true);
+  if (startText !== '—' && startText === endText) {
+    return `${startText} ${formatWasteTime(new Date(from))} → ${formatWasteTime(new Date(end))}`;
+  }
+  return `${startText} → ${endText}`;
 };
 
 export const formatWasteAmount = (value) => value == null ? '—' : Number(value.toFixed(2)).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
@@ -123,9 +134,18 @@ const summarize = (records) => {
     excluded: records.filter((record) => !record.counted),
     accounts: [...new Set(valid.map((record) => record.accountId))].map((accountId) => {
       const cycles = records.filter((record) => record.accountId === accountId);
-      const counted = cycles.filter((record) => record.counted);
-      const amount = counted.reduce((sum, record) => sum + record.remaining / 100, 0);
-      return { accountId, total: amount, share: total > 0 ? amount / total * 100 : 0, count: counted.length, cycles };
+      const countedCycles = cycles.filter((record) => record.counted);
+      const excludedCycles = cycles.filter((record) => !record.counted);
+      const amount = countedCycles.reduce((sum, record) => sum + record.remaining / 100, 0);
+      return {
+        accountId,
+        total: amount,
+        share: total > 0 ? amount / total * 100 : 0,
+        count: countedCycles.length,
+        cycles,
+        countedCycles,
+        excludedCycles,
+      };
     }).filter((account) => account.total > 0).sort((a, b) => b.total - a.total || a.accountId.localeCompare(b.accountId)),
   };
 };

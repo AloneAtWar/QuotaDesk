@@ -66,9 +66,9 @@
 .global-waste-accounts-scroll { min-height: 0; flex: 1 1 auto; overflow-y: auto; scrollbar-gutter: stable; scrollbar-width: thin; overscroll-behavior: contain; outline: none; }
 .global-waste-accounts { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: 12px; }
 .global-waste-accounts th { position: sticky; top: 0; z-index: 1; padding: 5px 6px; color: var(--ink-soft); background: var(--surface-3); font-size: 10px; font-weight: 500; text-align: left; }
-.global-waste-accounts th:first-child { width: 51%; border-radius: 6px 0 0 6px; }
-.global-waste-accounts th:nth-child(2) { width: 24%; }
-.global-waste-accounts th:nth-child(3) { width: 19%; }
+.global-waste-accounts th:first-child { width: 58%; border-radius: 6px 0 0 6px; }
+.global-waste-accounts th:nth-child(2) { width: 19%; }
+.global-waste-accounts th:nth-child(3) { width: 17%; }
 .global-waste-accounts th:last-child { width: 6%; padding: 0; border-radius: 0 6px 6px 0; }
 .global-waste-accounts .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .global-waste-accounts td { padding: 4px 6px; border-bottom: 1px solid var(--line-inner); vertical-align: middle; font-variant-numeric: tabular-nums; }
@@ -84,19 +84,25 @@
 .global-waste-accounts .global-waste-cycle-cell { padding: 0 7px 5px; }
 .global-waste-cycles { padding: 7px 9px; border-radius: 6px; background: var(--surface-3); }
 .global-waste-cycles > small { display: block; margin-bottom: 4px; color: var(--ink-soft); font-size: 9px; }
-.global-waste-cycles > div, .global-waste-excluded > div > div { display: flex; align-items: center; justify-content: space-between; gap: 7px; padding: 5px 0; font-size: 9px; }
-.global-waste-cycles > div + div, .global-waste-excluded > div > div + div { border-top: 1px solid var(--line); }
-.global-waste-cycles > div span, .global-waste-excluded > div > div span { min-width: 0; }
-.global-waste-cycles > div small, .global-waste-excluded > div > div small { display: block; margin-top: 2px; color: var(--ink-soft); font-size: 9px; }
-.global-waste-cycles > div b, .global-waste-excluded b { flex: 0 0 auto; font-size: 10px; }
-.global-waste-cycles .excluded { color: var(--ink-soft); }
+.global-waste-cycle-row, .global-waste-excluded > div > div { display: flex; align-items: center; justify-content: space-between; gap: 7px; padding: 5px 0; font-size: 9px; }
+.global-waste-cycle-row + .global-waste-cycle-row, .global-waste-excluded > div > div + div { border-top: 1px solid var(--line); }
+.global-waste-cycle-row span, .global-waste-excluded > div > div span { min-width: 0; }
+.global-waste-cycle-row small, .global-waste-excluded > div > div small { display: block; margin-top: 2px; color: var(--ink-soft); font-size: 9px; }
+.global-waste-cycle-row b, .global-waste-excluded b { flex: 0 0 auto; font-size: 10px; }
+.global-waste-cycle-row.excluded, .global-waste-cycle-row.excluded b, .global-waste-excluded b { color: var(--ink-soft); font-weight: 500; }
+.global-waste-cycles-excluded { margin-top: 4px; padding-top: 5px; border-top: 1px dashed var(--line); color: var(--ink-soft); font-size: 9px; }
+.global-waste-cycles-excluded summary { cursor: pointer; user-select: none; }
+.global-waste-cycles-excluded summary:hover { color: var(--ink); }
+.global-waste-cycles-excluded > div { margin-top: 3px; padding-left: 8px; border-left: 2px solid var(--line); }
 .global-waste-accounts .global-waste-empty { padding: 17px 8px; color: var(--muted); font-size: 10px; white-space: normal; text-align: center; }
 .global-waste-excluded { flex: 0 0 auto; margin-left: auto; color: var(--ink-soft); font-size: 9px; }
-.global-waste-excluded summary { cursor: pointer; }
-.global-waste-excluded > div { position: absolute; right: 12px; left: 12px; bottom: 30px; max-height: 150px; overflow: auto; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); box-shadow: var(--shadow); z-index: 3; }
-.global-waste-footnote { position: relative; display: flex; align-items: center; gap: 5px; flex: 0 0 auto; color: var(--ink-soft); font-size: 9px; }
-.global-waste-footnote > svg:last-child { margin-left: auto; cursor: help; }
-.statistics-page button:focus-visible, .statistics-page select:focus-visible, .global-waste-footnote svg:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; }
+.global-waste-excluded summary { cursor: pointer; user-select: none; }
+.global-waste-excluded summary:hover { color: var(--ink); }
+.global-waste-excluded > div { position: absolute; right: 0; left: 0; bottom: calc(100% + 6px); max-height: 160px; overflow: auto; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); box-shadow: var(--shadow); z-index: 3; }
+.global-waste-footnote { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 3px 5px; flex: 0 0 auto; color: var(--ink-soft); font-size: 9px; }
+.global-waste-footnote > svg { flex: 0 0 auto; cursor: help; }
+.global-waste-footnote > span { min-width: 0; }
+.statistics-page button:focus-visible, .statistics-page select:focus-visible, .statistics-page summary:focus-visible, .global-waste-footnote svg:focus-visible { outline: 2px solid var(--focus-border); outline-offset: 2px; }
 /* 趋势柱按钮不画焦点框：键盘切换时选中态（青色描边+高亮标签）已是明确反馈，整柱描边会被当成多余的“框” */
 .statistics-page .global-waste-bar-button:focus-visible { outline: 0; }
 @media (max-width: 440px) {
