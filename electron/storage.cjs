@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { app, safeStorage } = require('electron');
 const { readJsonSafe, writeJsonDurable, listDailySnapshots } = require('./json-file.cjs');
 const { appendHistoryBatch, pruneHistory } = require('./history.cjs');
-const { extractCycles, mergeCycles, dedupeCycles, purgeGhostCycles, repairDowngradedCycles } = require('./waste.cjs');
+const { extractCycles, mergeCycles, dedupeCycles, purgeGhostCycles, repairDowngradedCycles, isCycleWindowKey } = require('./waste.cjs');
 const { REMOTE_PORT } = require('./remote-view.cjs');
 
 // 本机预览允许同时存活的会话令牌数:多个预览标签页并存,超出后最旧的先失效
@@ -224,10 +224,27 @@ class DesktopStore {
 
   getCycles(accountId) { return dedupeCycles(purgeGhostCycles(this.loadCycles()[accountId] || [])); }
 
-  // 启动时全量清洗一次：历史账号（已停更/停用）的幽灵档案与重复档案也一并清除
+  // 启动时全量清洗一次：历史账号（已停更/停用）的幽灵档案与重复档案一并清除；
+  // 若仍有旧版「回补合并成 natural」档案且历史覆盖到该账号，则按新口径一次性拆回独立分段
   purgeAllCycles() {
     const all = this.loadCycles();
-    const next = Object.fromEntries(Object.entries(all).map(([accountId, cycles]) => [accountId, dedupeCycles(purgeGhostCycles(cycles))]));
+    let history = null;
+    const next = Object.fromEntries(Object.entries(all).map(([accountId, cycles]) => {
+      let cleaned = dedupeCycles(purgeGhostCycles(cycles));
+      if (cleaned.some((record) => record?.refill)) {
+        history ||= this.loadHistory();
+        const points = history[accountId] || [];
+        const windowKeys = [...new Set([
+          ...cleaned.map((record) => record?.window),
+          ...points.flatMap((point) => Object.keys(point?.windows || {})),
+        ].filter(isCycleWindowKey))];
+        if (windowKeys.length && points.length >= 2) {
+          const coveredFrom = Date.parse(points[0]?.at);
+          cleaned = dedupeCycles(mergeCycles(cleaned, extractCycles(points, windowKeys), Number.isFinite(coveredFrom) ? coveredFrom : null));
+        }
+      }
+      return [accountId, cleaned];
+    }));
     if (JSON.stringify(next) !== JSON.stringify(all)) writeJsonDurable(this.cyclesPath, next);
   }
 

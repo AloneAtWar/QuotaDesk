@@ -12,6 +12,15 @@ export const WASTE_RANGES = [
 // 的 isCycleWindowKey 保持一致
 export const AGY_POOL_7D_RE = /^agy_.+_7d$/;
 export const isCycleWindowKey = (key) => key === 'weekly' || key === 'monthly' || AGY_POOL_7D_RE.test(key);
+// 统一统计口径：只有可靠、完整自然结束且非旧版合并回补的记录计入平均与累计
+export const isCountedCycle = (cycle) => cycle?.reliable === true && cycle?.kind === 'natural' && !cycle?.refill;
+// 账号展示名：有独立标识（如多个 Antigravity 邮箱）且名称未包含时拼上标识，避免列表同名分不清
+export const formatWasteAccountLabel = (account, fallback = '') => {
+  if (!account) return fallback;
+  const name = account.name || fallback;
+  const identity = String(account.identity || '').trim();
+  return identity && !name.includes(identity) ? `${name} · ${identity}` : name;
+};
 
 // 统计口径匹配：weekly 过滤档把所有 7 天池周期一并计入（它们本质是周额度），
 // monthly 精确匹配
@@ -141,7 +150,7 @@ export function buildWasteReport({ accounts, providers, archives, windowKey, ran
       const remaining = Number.isFinite(percentage) && percentage >= 0 && percentage <= 100 ? percentage : null;
       records.push({
         ...cycle, accountId: account.id, remaining, end,
-        counted: cycle.reliable === true && cycle.kind === 'natural' && remaining != null,
+        counted: isCountedCycle(cycle) && remaining != null,
       });
     }
   }

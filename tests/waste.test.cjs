@@ -226,7 +226,7 @@ test('extractCycles：monthly natural 的 from 倒推一个日历月', () => {
   assert.equal(cycles[0].end, '2026-10-01T00:00:00.000Z');
 });
 
-test('extractCycles：剩余率回补但 resetAt 没变且持续 → 回补前后合成一个自然周期，浪费取回补那一刻的剩余（Kimi 提前回补场景）', () => {
+test('extractCycles：剩余率回补但 resetAt 没变且持续 → 拆成 refill 与 refill_tail 两段，均不计入统计（Kimi 提前回补场景）', () => {
   // 10/26 04:17（北京时间）Kimi 把周额度从 7.69% 直接回满，resetAt 没动；10/26 09:58 才自然到期
   const R1 = '2026-10-19T01:58:06.442Z';
   const R2 = '2026-10-26T01:58:06.442Z';
@@ -244,31 +244,45 @@ test('extractCycles：剩余率回补但 resetAt 没变且持续 → 回补前�
     point('2026-10-26T01:57:31Z', 99.91, R2), // 自然到期前最后观测
     point('2026-10-26T02:02:30Z', 99.78, R3), // 新周期
   ], ['weekly']);
-  assert.equal(cycles.length, 2);
-  // 周期 1：10/12 → 10/19 自然到期，from 按标称周期倒推
+  assert.equal(cycles.length, 3);
+  // 周期 1：10/12 → 10/19 完整自然到期，正常计入
   assert.equal(cycles[0].kind, 'natural');
   assert.equal(cycles[0].end, R1);
   assert.equal(cycles[0].remaining, 0);
   assert.equal(cycles[0].from, '2026-10-12T01:58:06.442Z');
-  assert.equal(cycles[0].refill, undefined);
-  // 周期 2：10/19 → 10/26 整周一条记录。浪费 = 回补前的 7.69%（本周期额度真正没用掉的），
-  // 回补后到 09:58 的 5.7 小时附赠额度（到期剩 99.91%）只记在 refill 附注里，不再单独记成「浪费 100%」
-  assert.equal(cycles[1].kind, 'natural');
+  assert.equal(cycles[0].reliable, true);
+  // 周期 2 前段（refill）：10/19 → 10/25 20:12，中途提前回满，不计入
+  assert.equal(cycles[1].kind, 'refill');
   assert.equal(cycles[1].from, R1);
-  assert.equal(cycles[1].end, R2);
-  assert.equal(cycles[1].observedAt, '2026-10-25T20:12:31.000Z');
+  assert.equal(cycles[1].end, '2026-10-25T20:12:31.000Z');
   assert.equal(cycles[1].remaining, 7.69);
-  assert.equal(cycles[1].gapMs, 299_000); // 真实回补时刻落在两次观测之间
-  assert.equal(cycles[1].reliable, true);
-  assert.deepEqual(cycles[1].refill, { at: '2026-10-25T20:17:30.000Z', count: 1, remaining: 99.91, observedAt: '2026-10-26T01:57:31.000Z' });
+  assert.equal(cycles[1].refillAt, '2026-10-25T20:17:30.000Z');
+  assert.equal(cycles[1].refillTo, 100);
+  assert.equal(cycles[1].resetAt, R2);
+  assert.equal(cycles[1].reliable, false);
+  // 周期 2 尾段（refill_tail）：10/25 20:17 → 10/26 01:58，原周期余段，不计入
+  assert.equal(cycles[2].kind, 'refill_tail');
+  assert.equal(cycles[2].from, '2026-10-25T20:17:30.000Z');
+  assert.equal(cycles[2].end, R2);
+  assert.equal(cycles[2].observedAt, '2026-10-26T01:57:31.000Z');
+  assert.equal(cycles[2].remaining, 99.91);
+  assert.equal(cycles[2].reliable, false);
   const stats = computeWasteStats(cycles, 'weekly');
-  assert.equal(stats.reliable, 2);
-  assert.ok(Math.abs(stats.avgWaste - 7.69 / 2) < 1e-9);
+  assert.equal(stats.reliable, 1);
+  assert.equal(stats.excluded, 2);
+  assert.equal(stats.avgWaste, 0);
 });
 
-test('extractCycles：回补后周期还没到原定重置 → 暂不归档（进行中）', () => {
-  const R1 = '2026-10-26T01:58:06Z';
+test('extractCycles：回补已确认但周期还没到原定重置 → 立即切出前段 refill；末尾单点未确认则暂挂起', () => {
+  const R1 = '2026-10-26T01:58:06.000Z';
   const point = (at, remaining) => ({ at, windows: { weekly: { remaining, amount: null, limit: null, unit: '%', resetAt: R1 } } });
+  // 末尾只有 1 个跳升点尚无后续观测确认：暂不切出（防实时单点毛刺）
+  assert.deepEqual(extractCycles([
+    point('2026-10-25T20:07:31Z', 7.69),
+    point('2026-10-25T20:12:31Z', 7.69),
+    point('2026-10-25T20:17:30Z', 100),
+  ], ['weekly']), []);
+  // 后续点确认后：立即归档前段 refill，尾段仍在进行中
   const cycles = extractCycles([
     point('2026-10-25T20:07:31Z', 7.69),
     point('2026-10-25T20:12:31Z', 7.69),
@@ -276,57 +290,167 @@ test('extractCycles：回补后周期还没到原定重置 → 暂不归档（�
     point('2026-10-25T20:22:30Z', 100),
     point('2026-10-25T23:00:00Z', 98),
   ], ['weekly']);
-  assert.deepEqual(cycles, []);
-});
-
-test('extractCycles：同一周期多次回补 → 浪费仍取第一次回补前的剩余，附注记次数与最终剩余', () => {
-  const R1 = '2026-10-26T01:58:06Z';
-  const R2 = '2026-11-02T01:58:06Z';
-  const point = (at, remaining, resetAt = R1) => ({ at, windows: { weekly: { remaining, amount: null, limit: null, unit: '%', resetAt } } });
-  const cycles = extractCycles([
-    point('2026-10-25T10:00:00Z', 12),
-    point('2026-10-25T10:05:00Z', 100), // 第一次回补
-    point('2026-10-25T10:10:00Z', 100),
-    point('2026-10-25T15:00:00Z', 30),
-    point('2026-10-25T15:05:00Z', 100), // 第二次回补
-    point('2026-10-25T15:10:00Z', 100),
-    point('2026-10-26T01:55:00Z', 88),
-    point('2026-10-26T02:00:00Z', 99, R2),
-  ], ['weekly']);
   assert.equal(cycles.length, 1);
-  assert.equal(cycles[0].kind, 'natural');
-  assert.equal(cycles[0].remaining, 12);
-  assert.equal(cycles[0].refill.count, 2);
-  assert.equal(cycles[0].refill.at, '2026-10-25T10:05:00.000Z');
-  assert.equal(cycles[0].refill.remaining, 88);
+  assert.equal(cycles[0].kind, 'refill');
+  assert.equal(cycles[0].remaining, 7.69);
+  assert.equal(cycles[0].refillAt, '2026-10-25T20:17:30.000Z');
+  assert.equal(cycles[0].resetAt, R1);
 });
 
-test('extractCycles：回补后又被厂商提前改期结束 → 周期不完整，退回两条 early 记录', () => {
-  const R1 = '2026-10-26T01:58:06Z';
+test('extractCycles：同一周期多次不改 resetAt 回满（starkimi0925 场景）→ 拆成多根 refill + 尾段 refill_tail，全部不计入', () => {
+  const R1 = '2026-12-30T05:17:48.000Z';
+  const R2 = '2027-01-06T05:17:48.000Z';
+  const point = (at, remaining, resetAt = R1) => ({ at, windows: { agy_gemini_7d: { remaining, amount: null, limit: null, unit: '%', resetAt } } });
+  const cycles = extractCycles([
+    // 12/21–12/23 空闲滑动，12/23 13:17(+8) 首次使用锁定 R1
+    point('2026-12-21T14:05:10Z', 100, '2026-12-28T14:05:04Z'),
+    point('2026-12-23T05:15:04Z', 100, '2026-12-30T05:15:08Z'),
+    point('2026-12-23T05:20:13Z', 97.3, R1),
+    // 第一段用到 49.68% 后 12/25 提前回满
+    point('2026-12-24T23:16:37Z', 49.68, R1),
+    point('2026-12-24T23:21:37Z', 100, R1),
+    point('2026-12-24T23:26:37Z', 100, R1),
+    // 第二段用到 1.85% 后 12/29 再次提前回满
+    point('2026-12-28T20:38:56Z', 1.85, R1),
+    point('2026-12-28T20:43:57Z', 100, R1),
+    point('2026-12-28T20:48:57Z', 100, R1),
+    // 第三段用到 3.89% 后自然到期
+    point('2026-12-30T05:15:12Z', 3.89, R1),
+    point('2026-12-30T05:18:03Z', 100, R2),
+  ], ['agy_gemini_7d']);
+  assert.deepEqual(cycles.map((c) => [c.kind, c.from, c.end, c.remaining, c.reliable]), [
+    ['refill', '2026-12-23T05:17:48.000Z', '2026-12-24T23:16:37.000Z', 49.68, false],
+    ['refill', '2026-12-24T23:21:37.000Z', '2026-12-28T20:38:56.000Z', 1.85, false],
+    ['refill_tail', '2026-12-28T20:43:57.000Z', R1, 3.89, false],
+  ]);
+  assert.equal(computeWasteStats(cycles, 'agy_gemini_7d').reliable, 0);
+});
+
+test('extractCycles：回补后又被厂商提前改期结束 → 前段 refill、后段 early，均不计入', () => {
+  const R1 = '2026-10-26T01:58:06.000Z';
   const point = (at, remaining, resetAt = R1) => ({ at, windows: { weekly: { remaining, amount: null, limit: null, unit: '%', resetAt } } });
   const cycles = extractCycles([
     point('2026-10-24T10:00:00Z', 20),
-    point('2026-10-24T10:05:00Z', 100), // 回补
+    point('2026-10-24T10:05:00Z', 100), // 回补（未改 resetAt）
     point('2026-10-24T10:10:00Z', 100),
     point('2026-10-24T12:00:00Z', 60),
     point('2026-10-24T12:05:00Z', 100, '2026-10-31T12:05:00Z'), // 原定重置前两天被改期并回满
   ], ['weekly']);
-  assert.deepEqual(cycles.map((c) => [c.kind, c.remaining, c.reliable, c.refill]), [
-    ['early', 20, false, undefined],
-    ['early', 60, false, undefined],
+  assert.deepEqual(cycles.map((c) => [c.kind, c.remaining, c.reliable]), [
+    ['refill', 20, false],
+    ['early', 60, false],
   ]);
   assert.equal(cycles[1].from, '2026-10-24T10:05:00.000Z');
 });
 
-test('mergeCycles / dedupeCycles：合并了回补的新记录取代旧口径的回补后短周期（即使旧记录可靠、新记录失真）', () => {
-  const stub = { window: 'weekly', kind: 'natural', from: '2026-10-25T20:17:30Z', end: '2026-10-26T01:58:06Z', observedAt: '2026-10-26T01:57:31Z', remaining: 99.91, gapMs: 35_000, reliable: true };
-  const oldEarly = { window: 'weekly', kind: 'early', from: '2026-10-19T01:58:06Z', end: '2026-10-25T20:12:31Z', observedAt: '2026-10-25T20:12:31Z', remaining: 7.69, gapMs: 0, reliable: false };
-  const merged = { window: 'weekly', kind: 'natural', from: '2026-10-19T01:58:06Z', end: '2026-10-26T01:58:06Z', observedAt: '2026-10-25T20:12:31Z', remaining: 7.69, gapMs: 40 * 60_000, reliable: false,
-    refill: { at: '2026-10-25T20:52:31Z', count: 1, remaining: 99.91, observedAt: '2026-10-26T01:57:31Z' } };
-  const next = mergeCycles([oldEarly, stub], [merged], Date.parse('2026-10-01T00:00:00Z'));
-  assert.deepEqual(next, [merged]);
-  // 读取时清洗：两条并存（如覆盖范围之外的旧档案）时留合并记录，回补前的 early 作为幽灵被清掉
-  assert.deepEqual(dedupeCycles(purgeGhostCycles([oldEarly, stub, merged])), [merged]);
+test('extractCycles：resetAt 改期后开启完整新周期 → 前段 early 不计入，后段自然到期记 natural 计入', () => {
+  const point = (at, remaining, resetAt) => ({ at, windows: { weekly: { remaining, amount: null, limit: null, unit: '%', resetAt } } });
+  const cycles = extractCycles([
+    point('2026-12-01T06:00:00Z', 90, '2026-12-08T06:00:00Z'),
+    point('2026-12-05T22:08:00Z', 72, '2026-12-08T06:00:00Z'),
+    // 提前回满且 resetAt 改期成 now+7d（完整新周期）
+    point('2026-12-05T22:13:00Z', 100, '2026-12-12T22:13:00Z'),
+    point('2026-12-05T22:18:00Z', 98, '2026-12-12T22:13:00Z'),
+    point('2026-12-12T22:10:00Z', 4, '2026-12-12T22:13:00Z'),
+    point('2026-12-12T22:15:00Z', 100, '2026-12-19T22:13:00Z'),
+  ], ['weekly']);
+  assert.deepEqual(cycles.map((c) => [c.kind, c.remaining, c.reliable]), [
+    ['early', 72, false],
+    ['natural', 4, true],
+  ]);
+  const stats = computeWasteStats(cycles, 'weekly');
+  assert.equal(stats.reliable, 1);
+  assert.equal(stats.avgWaste, 4);
+});
+
+test('extractCycles：resetAt 往前改短导致后周期不足标称 80% → 后段记 short 也不计入', () => {
+  const point = (at, remaining, resetAt) => ({ at, windows: { weekly: { remaining, amount: null, limit: null, unit: '%', resetAt } } });
+  const cycles = extractCycles([
+    point('2026-09-01T01:50:00Z', 60, '2026-09-08T02:00:00Z'),
+    point('2026-09-01T01:55:00Z', 50, '2026-09-08T02:00:00Z'),
+    // 提前重置且 resetAt 被往前改短到只剩 3 天（3/7 ≈ 43% < 80%）
+    point('2026-09-01T02:00:00Z', 100, '2026-09-04T02:00:00Z'),
+    point('2026-09-01T02:05:00Z', 95, '2026-09-04T02:00:00Z'),
+    point('2026-09-04T01:57:00Z', 30, '2026-09-04T02:00:00Z'),
+    point('2026-09-04T02:02:00Z', 100, '2026-09-11T02:00:00Z'),
+  ], ['weekly']);
+  assert.deepEqual(cycles.map((c) => [c.kind, c.remaining, c.reliable]), [
+    ['early', 50, false],
+    ['short', 30, false],
+  ]);
+  assert.equal(computeWasteStats(cycles, 'weekly').reliable, 0);
+});
+
+test('extractCycles：单点 resetAt 异常跳变后迅速跳回（Antigravity 串号/抖动毛刺）→ 忽略不切周期', () => {
+  const R1 = '2026-12-13T03:16:22.000Z';
+  const R2 = '2026-12-20T03:16:22.000Z';
+  const point = (at, remaining, resetAt) => ({ at, windows: { agy_gemini_7d: { remaining, amount: null, limit: null, unit: '%', resetAt } } });
+  const cycles = extractCycles([
+    point('2026-12-12T09:47:14Z', 19.3, R1),
+    point('2026-12-12T09:52:14Z', 19.8, R1),
+    point('2026-12-12T09:58:48Z', 99.5, '2026-12-19T09:11:49Z'), // 单点异常跳变
+    point('2026-12-12T10:03:51Z', 19.0, R1),                     // 立刻跳回原 resetAt
+    point('2026-12-13T03:14:04Z', 0.9, R1),
+    point('2026-12-13T03:17:16Z', 100, R2),
+  ], ['agy_gemini_7d']);
+  assert.equal(cycles.length, 1);
+  assert.equal(cycles[0].kind, 'natural');
+  assert.equal(cycles[0].from, '2026-12-06T03:16:22.000Z');
+  assert.equal(cycles[0].end, R1);
+  assert.equal(cycles[0].remaining, 0.9);
+  assert.equal(cycles[0].reliable, true);
+});
+
+test('extractCycles：多点短暂假满平台后一步精确跌回原值（Copilot 2h 假 100%）→ 忽略不切 refill', () => {
+  const R1 = '2026-11-01T00:00:00.000Z';
+  const R2 = '2026-12-01T00:00:00.000Z';
+  const point = (at, remaining, resetAt = R1, amount = null, limit = null) => ({ at, windows: { monthly: { remaining, amount, limit, unit: '%', resetAt } } });
+  const cycles = extractCycles([
+    point('2026-10-13T13:00:00Z', 87.4, R1, 1661, 1900),
+    point('2026-10-13T14:00:00Z', 87.4, R1, 1661, 1900),
+    point('2026-10-13T15:00:00Z', 100, R1, null, null), // 连续 2 小时假 100%
+    point('2026-10-13T16:00:00Z', 100, R1, null, null),
+    point('2026-10-13T17:00:00Z', 87.4, R1, 1661, 1900), // 一步精确跌回原值
+    point('2026-10-31T23:02:59Z', 0.3, R1, 5, 1900),
+    point('2026-11-01T00:00:47Z', 100, R2, 1900, 1900),
+  ], ['monthly']);
+  assert.equal(cycles.length, 1);
+  assert.equal(cycles[0].kind, 'natural');
+  assert.equal(cycles[0].remaining, 0.3);
+  assert.equal(cycles[0].end, R1);
+});
+
+test('extractCycles：套餐扩容导致 limit 变大、已用绝对量未减 → 不误判为中途回满', () => {
+  const R1 = '2026-11-01T00:00:00.000Z';
+  const R2 = '2026-12-01T00:00:00.000Z';
+  const point = (at, remaining, amount, limit, resetAt = R1) => ({ at, windows: { monthly: { remaining, amount, limit, unit: '%', resetAt } } });
+  const cycles = extractCycles([
+    point('2026-10-10T00:00:00Z', 50, 500, 1000),  // 已用 500
+    point('2026-10-10T00:05:00Z', 75, 1500, 2000), // limit 翻倍，已用仍为 500
+    point('2026-10-10T00:10:00Z', 74, 1480, 2000),
+    point('2026-10-31T23:57:00Z', 20, 400, 2000),
+    point('2026-11-01T00:02:00Z', 100, 2000, 2000, R2),
+  ], ['monthly']);
+  assert.equal(cycles.length, 1);
+  assert.equal(cycles[0].kind, 'natural');
+  assert.equal(cycles[0].remaining, 20);
+});
+
+test('mergeCycles / dedupeCycles：新口径拆分记录替换旧版合并 refill 记录，且不锁定旧版带 refill 的失真/误判记录', () => {
+  const legacyMerged = {
+    window: 'weekly', kind: 'natural', from: '2026-10-19T01:58:06Z', end: '2026-10-26T01:58:06Z',
+    observedAt: '2026-10-25T20:12:31Z', remaining: 7.69, gapMs: 300_000, reliable: true,
+    refill: { at: '2026-10-25T20:17:30Z', count: 1, remaining: 99.91, observedAt: '2026-10-26T01:57:31Z' },
+  };
+  const splitRefill = { window: 'weekly', kind: 'refill', from: '2026-10-19T01:58:06Z', end: '2026-10-25T20:12:31Z', observedAt: '2026-10-25T20:12:31Z', remaining: 7.69, gapMs: 0, reliable: false };
+  const splitTail = { window: 'weekly', kind: 'refill_tail', from: '2026-10-25T20:17:30Z', end: '2026-10-26T01:58:06Z', observedAt: '2026-10-26T01:57:31Z', remaining: 99.91, gapMs: 35_000, reliable: false };
+  const next = mergeCycles([legacyMerged], [splitRefill, splitTail], Date.parse('2026-10-01T00:00:00Z'));
+  assert.deepEqual(next, [splitRefill, splitTail]);
+
+  // 旧版因毛刺误判带 refill 的 natural 记录，被新提取的无 refill 记录覆盖（即便新提取处于降采样区 reliable=false）
+  const cleanRescan = { window: 'weekly', kind: 'natural', from: '2026-10-19T01:58:06Z', end: '2026-10-26T01:58:06Z', observedAt: '2026-10-26T01:00:00Z', remaining: 0.3, gapMs: 3_486_000, reliable: false };
+  assert.deepEqual(mergeCycles([legacyMerged], [cleanRescan], Date.parse('2026-10-01T00:00:00Z')), [cleanRescan]);
+  assert.deepEqual(dedupeCycles([legacyMerged, cleanRescan]), [cleanRescan]);
 });
 
 test('extractCycles：剩余率单点突升后弹回原值 → 毛刺作废不归档（Copilot 假数据场景）', () => {
@@ -347,24 +471,27 @@ test('extractCycles：剩余率单点突升后弹回原值 → 毛刺作废不�
   assert.equal(cycles[0].end, '2026-11-01T00:00:00.000Z');
 });
 
-test('extractCycles：稀疏轮询下回补确认点已跨过旧 resetAt → 仍合成一个自然周期', () => {
-  // 回补发生在两次观测之间，确认时旧 resetAt 已被跨过：回补与自然到期在同一次配对里结算
-  const R1 = '2026-10-26T01:58:06Z';
-  const R2 = '2026-11-02T01:58:06Z';
+test('extractCycles：稀疏轮询下回补确认点已跨过旧 resetAt → 拆出 refill 与 refill_tail，均不计入', () => {
+  // 回补发生在两次观测之间，确认时旧 resetAt 已被跨过：先切出 refill，再结算尾段 refill_tail
+  const R1 = '2026-10-26T01:58:06.000Z';
+  const R2 = '2026-11-02T01:58:06.000Z';
   const point = (at, remaining, resetAt) => ({ at, windows: { weekly: { remaining, amount: null, limit: null, unit: '%', resetAt } } });
   const cycles = extractCycles([
     point('2026-10-25T20:12:31Z', 7.69, R1),
     point('2026-10-25T20:17:30Z', 100, R1),  // 回补
     point('2026-10-26T02:02:30Z', 99.78, R2), // 确认真回补时已跨过旧 resetAt
   ], ['weekly']);
-  assert.equal(cycles.length, 1);
-  assert.equal(cycles[0].kind, 'natural');
+  assert.equal(cycles.length, 2);
+  assert.equal(cycles[0].kind, 'refill');
   assert.equal(cycles[0].remaining, 7.69);
-  assert.equal(cycles[0].observedAt, '2026-10-25T20:12:31.000Z');
-  assert.equal(cycles[0].end, '2026-10-26T01:58:06.000Z');
-  assert.equal(cycles[0].from, '2026-10-19T01:58:06.000Z'); // 按标称周期倒推，而不是从回补时刻起算
-  assert.equal(cycles[0].refill.remaining, 100); // 回补后档位的最后观测
-  assert.equal(cycles[0].refill.at, '2026-10-25T20:17:30.000Z');
+  assert.equal(cycles[0].from, '2026-10-19T01:58:06.000Z');
+  assert.equal(cycles[0].end, '2026-10-25T20:12:31.000Z');
+  assert.equal(cycles[0].reliable, false);
+  assert.equal(cycles[1].kind, 'refill_tail');
+  assert.equal(cycles[1].from, '2026-10-25T20:17:30.000Z');
+  assert.equal(cycles[1].end, R1);
+  assert.equal(cycles[1].remaining, 100);
+  assert.equal(cycles[1].reliable, false);
 });
 
 test('extractCycles：滑动窗口剩余率回升（resetAt 没变）不触发回补归档', () => {
@@ -496,18 +623,22 @@ test('purgeGhostCycles：无 natural 对照或空列表时原样返回', () => {
   assert.deepEqual(purgeGhostCycles(null), []);
 });
 
-test('computeWasteStats：失真与提前重置不计入平均和累计', () => {
+test('computeWasteStats：失真、提前重置、中途回满/余段、短周期与旧版合并回补均不计入平均和累计', () => {
   const cycles = [
     { window: 'weekly', kind: 'natural', reliable: true, remaining: 30, end: '2026-08-01T00:00:00Z' },
     { window: 'weekly', kind: 'natural', reliable: true, remaining: 10, end: '2026-08-08T00:00:00Z' },
     { window: 'weekly', kind: 'natural', reliable: false, remaining: 90, end: '2026-08-15T00:00:00Z' },
     { window: 'weekly', kind: 'early', reliable: false, remaining: 50, end: '2026-08-20T00:00:00Z' },
+    { window: 'weekly', kind: 'refill', reliable: false, remaining: 49, end: '2026-08-22T00:00:00Z' },
+    { window: 'weekly', kind: 'refill_tail', reliable: false, remaining: 4, end: '2026-08-27T00:00:00Z' },
+    { window: 'weekly', kind: 'short', reliable: false, remaining: 30, end: '2026-08-30T00:00:00Z' },
+    { window: 'weekly', kind: 'natural', reliable: true, remaining: 70, end: '2026-09-05T00:00:00Z', refill: { at: '2026-09-01T00:00:00Z', count: 1, remaining: 10 } },
     { window: 'monthly', kind: 'natural', reliable: true, remaining: 12, end: '2026-09-01T00:00:00Z' },
   ];
   const stats = computeWasteStats(cycles, 'weekly');
-  assert.equal(stats.cycles, 4);
+  assert.equal(stats.cycles, 8);
   assert.equal(stats.reliable, 2);
-  assert.equal(stats.excluded, 2);
+  assert.equal(stats.excluded, 6);
   assert.equal(stats.avgWaste, 20);
   assert.ok(Math.abs(stats.totalWaste - 0.4) < 1e-9);
   assert.equal(computeWasteStats(cycles, 'monthly').avgWaste, 12);
