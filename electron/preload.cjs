@@ -28,6 +28,13 @@ contextBridge.exposeInMainWorld('quotaDesk', {
   getLocalCliUsageModels: (options) => ipcRenderer.invoke('cliUsage:get-models', options),
   getLocalCliUsageSources: (options) => ipcRenderer.invoke('cliUsage:get-sources', options),
   scanLocalCliUsage: () => ipcRenderer.invoke('cliUsage:scan'),
+  getModelPricingCatalog: () => ipcRenderer.invoke('model-pricing:get'),
+  refreshModelPricingCatalog: () => ipcRenderer.invoke('model-pricing:refresh'),
+  onModelPricingCatalogChanged: (callback) => {
+    const listener = (_event, catalog) => callback(catalog);
+    ipcRenderer.on('model-pricing:changed', listener);
+    return () => ipcRenderer.removeListener('model-pricing:changed', listener);
+  },
   getUsageArchives: () => ipcRenderer.invoke('archives:info'),
   exportUsageArchives: (options) => ipcRenderer.invoke('archives:export', options),
   importUsageArchives: () => ipcRenderer.invoke('archives:import'),

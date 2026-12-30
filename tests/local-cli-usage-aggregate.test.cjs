@@ -189,6 +189,10 @@ test('summary:时区分桶、连续天数、峰值、活跃日、缓存复用率
   assert.equal(day23.agents.zcode, 200);
   assert.equal(day23.agents.claude, 200);
   assert.equal(day23.sessions, 2);
+  // modelTotals 与 summary.totalTokens 同口径，按模型汇总各分项 Token 供换算价值计算
+  assert.equal(report.modelTotals.reduce((sum, item) => sum + item.totalTokens, 0), report.summary.totalTokens);
+  assert.equal(report.modelTotals.find((item) => item.modelKey === 'glm-4.7')?.totalTokens, 400);
+  assert.equal(report.modelTotals.find((item) => item.modelKey === 'claude-sonnet-4-5')?.totalTokens, 200);
   store.close();
 });
 

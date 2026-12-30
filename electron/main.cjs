@@ -79,6 +79,7 @@ const { scanCcswitch } = require('./ccswitch.cjs');
 const { mergeMainOwnedUsageConnections } = require('./provider-usage-state.cjs');
 const { createCliUsageService } = require('./cli-usage/index.cjs');
 const { UsageSyncService } = require('./usage-sync/index.cjs');
+const { ModelPricingSyncService } = require('./model-pricing-sync.cjs');
 const { buildExportPackage, validateExportPackage, mergeImportPackage } = require('./import-export.cjs');
 const { CLI_KINDS, SNAPSHOT_KEY, readLiveAuth, readMimocodeLocalAuth, cliIdentity, resolveCliAuth, authVersionMatches, writeLiveIfCurrent, fetchWithCliAuth, refreshTokenOf, claudeProfileOf, claudeProfileMatches, isClaudeIsolatedAuth, claudeRefreshExpiryMs, CLAUDE_PROFILE_KEY, COPILOT_CLIENT_ID, COPILOT_DEVICE_CODE_URL, COPILOT_TOKEN_URL, COPILOT_SCOPE, configureCooldownPersistence, clearCooldownForAuth, __antigravity: agyAuthHelpers } = require('./cli-auth.cjs');
 const { startAntigravityCliLogin, sweepStaleUsageHomes, clearAntigravitySignInHold, proxyConfigFromElectronResolved } = require('./antigravity-cli.cjs');
@@ -172,6 +173,7 @@ let tray;
 let store;
 let cliUsage;
 let usageSync;
+let modelPricingSync;
 let pollTimer;
 let quitting = false;
 let nextPollAt = null;
@@ -316,6 +318,7 @@ async function startRemoteView() {
       refreshAccounts: () => pollState(),
       appVersion: app.getVersion(),
       cliUsage,
+      modelPricingSync,
       log: startupLog,
     });
     remoteViewError = '';
@@ -2267,6 +2270,8 @@ function registerIpc() {
   ipcMain.handle('usage-sync:test', (_event, config) => usageSync.testConnection(config));
   ipcMain.handle('usage-sync:run', async () => { await usageSync.run({ manual: true }); return usageSync.status(); });
   ipcMain.handle('usage-sync:restore', (_event, sourceId) => usageSync.restoreSource(sourceId));
+  ipcMain.handle('model-pricing:get', () => modelPricingSync.getCatalog());
+  ipcMain.handle('model-pricing:refresh', () => modelPricingSync.refresh());
   ipcMain.handle('archives:info', () => cliUsage.getArchiveInfo());
   ipcMain.handle('archives:update', async (_event, options) => {
     const info = await cliUsage.updateArchiveSource(options);
@@ -3828,6 +3833,12 @@ if (!app.requestSingleInstanceLock()) {
       onStatus: (status) => mainWindow?.webContents.send('usage-sync:changed', status),
       onArchivesChanged: () => mainWindow?.webContents.send('archives:changed'),
     });
+    modelPricingSync = new ModelPricingSyncService({
+      cachePath: path.join(app.getPath('userData'), 'model-pricing-cache.json'),
+      fetcher: (...args) => net.fetch(...args),
+      onChanged: (catalog) => mainWindow?.webContents.send('model-pricing:changed', catalog),
+      log: startupLog,
+    });
     store.purgeAllCycles();
     // 一次性修复被旧版 mergeCycles 改写的周期档案（详见 storage.repairCyclesOnce）
     const cycleRepair = store.repairCyclesOnce();
@@ -3861,6 +3872,7 @@ if (!app.requestSingleInstanceLock()) {
     for (const notice of store.consumeRecoveryNotices()) console.warn(`[storage] ${notice}`);
     cliUsage?.applySettings(state?.settings);
     usageSync.start();
+    modelPricingSync.startAutoRefresh();
     if (state?.settings?.widget !== false) createWidgetWindow();
     createTray();
     schedulePolling();
@@ -3882,6 +3894,7 @@ app.on('before-quit', () => {
   if (pollTimer) clearInterval(pollTimer);
   if (updateCheckTimer) clearInterval(updateCheckTimer);
   usageSync?.dispose();
+  modelPricingSync?.stopAutoRefresh();
   cliUsage?.dispose();
   for (const [key, entry] of antigravityPendingLogins) {
     entry.cancelSync?.();
