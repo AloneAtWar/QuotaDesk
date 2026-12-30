@@ -33,17 +33,53 @@ const safeInteger = (value, min, max, fallback) => {
   return Number.isInteger(number) ? Math.min(max, Math.max(min, number)) : fallback;
 };
 
-const publicRemoteSettings = (settings = {}) => ({
-  alerts: settings.alerts !== false,
-  showUpcomingRefresh: settings.showUpcomingRefresh !== false,
-  pollMinutes: [5, 10, 15, 30].includes(Number(settings.pollMinutes)) ? Number(settings.pollMinutes) : 5,
-  reminderRules: (Array.isArray(settings.reminderRules) ? settings.reminderRules : []).slice(0, 20).map((rule, index) => ({
-    id: safeText(rule?.id || `rule-${index + 1}`, 80),
-    label: safeText(rule?.label, 80),
-    beforeMinutes: safeInteger(rule?.beforeMinutes, 1, 10080, 120),
-    minRemaining: safeInteger(rule?.minRemaining, 0, 100, 50),
-  })),
-});
+const sanitizeCustomModelPricing = (raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result = {};
+  let count = 0;
+  for (const [rawKey, entry] of Object.entries(raw)) {
+    if (count >= 200) break;
+    const key = safeText(rawKey, 160).toLowerCase();
+    if (!key || !entry || typeof entry !== 'object') continue;
+    const input = Number(entry.input);
+    const output = Number(entry.output);
+    if (!Number.isFinite(input) || input < 0 || !Number.isFinite(output) || output < 0) continue;
+    const cacheRead = Number(entry.cacheRead);
+    const cacheWrite = entry.cacheWrite !== undefined && entry.cacheWrite !== null && entry.cacheWrite !== '' ? Number(entry.cacheWrite) : null;
+    result[key] = {
+      ...(typeof entry.label === 'string' && entry.label.trim() ? { label: safeText(entry.label, 80) } : {}),
+      input,
+      cacheRead: Number.isFinite(cacheRead) && cacheRead >= 0 ? cacheRead : input,
+      ...(cacheWrite !== null && Number.isFinite(cacheWrite) && cacheWrite >= 0 ? { cacheWrite } : {}),
+      output,
+    };
+    count += 1;
+  }
+  return result;
+};
+
+const publicRemoteSettings = (settings = {}) => {
+  const rawRate = Number(settings?.localCliUsage?.usdToCnyRate);
+  const usdToCnyRate = Number.isFinite(rawRate) && rawRate > 0
+    ? Math.round(Math.min(1000, Math.max(0.01, rawRate)) * 10000) / 10000
+    : 6.68;
+  return {
+    alerts: settings.alerts !== false,
+    showUpcomingRefresh: settings.showUpcomingRefresh !== false,
+    pollMinutes: [5, 10, 15, 30].includes(Number(settings.pollMinutes)) ? Number(settings.pollMinutes) : 5,
+    reminderRules: (Array.isArray(settings.reminderRules) ? settings.reminderRules : []).slice(0, 20).map((rule, index) => ({
+      id: safeText(rule?.id || `rule-${index + 1}`, 80),
+      label: safeText(rule?.label, 80),
+      beforeMinutes: safeInteger(rule?.beforeMinutes, 1, 10080, 120),
+      minRemaining: safeInteger(rule?.minRemaining, 0, 100, 50),
+    })),
+    localCliUsage: {
+      valueCurrency: String(settings?.localCliUsage?.valueCurrency || '').trim().toUpperCase() === 'CNY' ? 'CNY' : 'USD',
+      usdToCnyRate,
+      customModelPricing: sanitizeCustomModelPricing(settings?.localCliUsage?.customModelPricing),
+    },
+  };
+};
 
 const readJsonBody = (request, limit = 16 * 1024) => new Promise((resolve, reject) => {
   let size = 0;
@@ -311,7 +347,7 @@ function handleCliUsage({ pathname, url, request, response, cliUsage }) {
   return json(response, 404, { error: 'not_found' });
 }
 
-function createRemoteViewServer({ store, distDir, authorizeToken, pairDevice, pairLocalPreview, pairConfirmedDevice, discoveryInfo, getHistory, getCycles, getUsage, queryUsage, refreshAccounts, appVersion, cliUsage, port = REMOTE_PORT, allowedHosts = [], log = () => {}, readFile = (filePath) => fs.promises.readFile(filePath) }) {
+function createRemoteViewServer({ store, distDir, authorizeToken, pairDevice, pairLocalPreview, pairConfirmedDevice, discoveryInfo, getHistory, getCycles, getUsage, queryUsage, refreshAccounts, appVersion, cliUsage, modelPricingSync, port = REMOTE_PORT, allowedHosts = [], log = () => {}, readFile = (filePath) => fs.promises.readFile(filePath) }) {
   let refreshInFlight = null;
   const hostAllowlist = new Set([...LOOPBACK_HOSTS, ...[].concat(allowedHosts)].map(normalizeHost));
   const pairingSessions = new Map();
@@ -451,6 +487,18 @@ function createRemoteViewServer({ store, distDir, authorizeToken, pairDevice, pa
           return json(response, 200, publicUsage(data));
         }).catch(() => json(response, 502, { error: 'usage_unavailable' }));
         return;
+      }
+      if (pathname === '/api/cli-usage/pricing') {
+        if (request.method !== 'GET') return json(response, 405, { error: 'method_not_supported' });
+        const catalog = modelPricingSync && typeof modelPricingSync.getCatalog === 'function'
+          ? modelPricingSync.getCatalog()
+          : { source: null, fetchedAt: null, modelCount: 0, models: {} };
+        return json(response, 200, {
+          source: catalog.source || null,
+          fetchedAt: catalog.fetchedAt || null,
+          modelCount: Number(catalog.modelCount) || 0,
+          models: catalog.models || {},
+        });
       }
       if (pathname.startsWith('/api/cli-usage/')) {
         if (!cliUsage || typeof cliUsage.getSummary !== 'function') return json(response, 503, { error: 'cli_usage_unavailable' });

@@ -15,6 +15,8 @@ import {
   formatLocalDateTime, localTimeZone, canMergeModelsFor, toModelFilterKey,
 } from './local-cli-usage-format';
 import { seriesModelKeysInScope } from './model-series';
+import { normalizeCustomModelPricing, normalizeLocalValueCurrency, normalizeUsdToCnyRate } from './model-pricing';
+import useModelPricingCatalog from './useModelPricingCatalog';
 import { resolvePeriodDateBounds } from '../history-period';
 
 const RELATED_MODELS_HELP = '按最后一个 / 后的模型名合并统计。模型匹配无法区分具体账号。';
@@ -54,6 +56,17 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
   const allowSeriesGrouping = !embedded;
   const mergeSameModels = settings?.localCliUsage?.mergeSameModels !== false;
   const groupBySeries = allowSeriesGrouping && settings?.localCliUsage?.groupBySeries === true;
+  const valueCurrency = normalizeLocalValueCurrency(settings?.localCliUsage?.valueCurrency);
+  const usdToCnyRate = normalizeUsdToCnyRate(settings?.localCliUsage?.usdToCnyRate);
+  const { catalog: remotePricingCatalog } = useModelPricingCatalog();
+  const customPricing = useMemo(
+    () => normalizeCustomModelPricing(settings?.localCliUsage?.customModelPricing),
+    [settings?.localCliUsage?.customModelPricing],
+  );
+  const pricingContext = useMemo(
+    () => ({ customPricing, remoteCatalog: remotePricingCatalog }),
+    [customPricing, remotePricingCatalog],
+  );
   const canMergeModels = canMergeModelsFor(selectedAgent);
   const sources = sourcesBlock.data || [];
   const [scopeMeta, setScopeMeta] = useState({ matchedModels: [], availableModels: [], recordsByAgent: null });
@@ -342,6 +355,9 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
         onExcludeModel={excludeModel}
         groupBySeries={groupBySeries}
         onExcludeSeries={allowSeriesGrouping ? excludeSeries : undefined}
+        valueCurrency={valueCurrency}
+        usdToCnyRate={usdToCnyRate}
+        pricingContext={pricingContext}
       />
       : <LocalUsageModelBreakdown
         report={rangeModelsBlock.data}
@@ -360,6 +376,9 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
         onResetExcluded={resetExcludedModels}
         groupBySeries={groupBySeries}
         onExcludeSeries={allowSeriesGrouping ? excludeSeries : undefined}
+        valueCurrency={valueCurrency}
+        usdToCnyRate={usdToCnyRate}
+        pricingContext={pricingContext}
       />;
   };
 

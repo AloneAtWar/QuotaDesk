@@ -1,10 +1,23 @@
 // 模型拆分视图:不显示统计卡,标题下直接进入模型数据。
-// 列为 模型 / Token 用量 / 缓存命中率 / 占比;缓存命中率 = 缓存读取 /(新输入+缓存读取+缓存写入),
-// 该渠道不提供缓存字段时显示 —。开启「按系列合并」时默认按系列折叠汇总,展开查看各系列下的明细。
+// 列为 模型 / Token 用量 / 换算价值 / 缓存命中率 / 占比;缓存命中率 = 缓存读取 /(新输入+缓存读取+缓存写入),
+// 该渠道不提供缓存字段时显示 —;换算价值按各模型公开 API 单价估算,未收录单价时显示 —。
+// 开启「按系列合并」时默认按系列折叠汇总,展开查看各系列下的明细。
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { ChevronRight, ChevronsDownUp, ChevronsUpDown, RotateCcw, X } from 'lucide-react';
 import { formatLocalTokensCompact, formatLocalTokensExact, formatLocalPercent, localAgentsLine, modelNameTooltip, toModelFilterKey } from './local-cli-usage-format';
 import { aggregateModelsBySeries } from './model-series';
+import {
+  DEFAULT_LOCAL_VALUE_CURRENCY,
+  DEFAULT_USD_TO_CNY_RATE,
+  estimateModelRowValue,
+  formatLocalValueCompact,
+  formatLocalValueExact,
+  formatPricingUnitTooltip,
+  localValueCurrencyLabel,
+  normalizeLocalValueCurrency,
+  normalizeUsdToCnyRate,
+  summarizeModelsValue,
+} from './model-pricing';
 import MergeSameModelsToggle from './MergeSameModelsToggle';
 import RangeSelect from './RangeSelect';
 
@@ -42,12 +55,19 @@ export default function LocalUsageModelBreakdown({
   onResetExcluded,
   groupBySeries = false,
   onExcludeSeries,
+  valueCurrency = DEFAULT_LOCAL_VALUE_CURRENCY,
+  usdToCnyRate = DEFAULT_USD_TO_CNY_RATE,
+  pricingContext = null,
 }) {
   const [expandedSeries, setExpandedSeries] = useState(() => new Set());
   // 开启或切换「按系列合并」时回到默认折叠态
   useEffect(() => {
     setExpandedSeries(new Set());
   }, [groupBySeries]);
+
+  const normalizedCurrency = normalizeLocalValueCurrency(valueCurrency);
+  const normalizedRate = normalizeUsdToCnyRate(usdToCnyRate);
+  const valueOptions = useMemo(() => ({ currency: normalizedCurrency, usdToCnyRate: normalizedRate }), [normalizedCurrency, normalizedRate]);
 
   const agentNames = useMemo(() => Object.fromEntries((sources || []).map((source) => [source.agent, source.displayName])), [sources]);
   const agentOrder = useMemo(() => (sources || []).map((source) => source.agent), [sources]);
@@ -59,7 +79,31 @@ export default function LocalUsageModelBreakdown({
   const maxTotal = useMemo(() => models.reduce((max, row) => Math.max(max, row.totalTokens), 0), [models]);
   const maxSeriesTotal = useMemo(() => seriesGroups.reduce((max, group) => Math.max(max, group.totalTokens), 0), [seriesGroups]);
   const periodTotal = useMemo(() => models.reduce((sum, row) => sum + (Number(row.totalTokens) || 0), 0), [models]);
-  const rangeTitle = report?.range?.start ? `周期总计 ${formatLocalTokensExact(periodTotal)} Token · ${report.range.start} 至 ${report.range.end}` : (models.length ? `周期总计 ${formatLocalTokensExact(periodTotal)} Token` : undefined);
+  const valueSummary = useMemo(() => summarizeModelsValue(models, pricingContext), [models, pricingContext]);
+  const rangeTitle = useMemo(() => {
+    if (!models.length) return undefined;
+    const lines = [
+      report?.range?.start
+        ? `周期总计 ${formatLocalTokensExact(periodTotal)} Token · ${report.range.start} 至 ${report.range.end}`
+        : `周期总计 ${formatLocalTokensExact(periodTotal)} Token`,
+    ];
+    if (valueSummary.usd !== null) {
+      const exact = formatLocalValueExact(valueSummary.usd, valueOptions);
+      const detail = normalizedCurrency === 'CNY'
+        ? `${exact}（${formatLocalValueExact(valueSummary.usd, { currency: 'USD' })}，汇率 1 USD = ${normalizedRate} CNY）`
+        : exact;
+      lines.push(`换算价值约 ${detail}（按公开 API 标准单价估算）`);
+      if (valueSummary.unpricedCount > 0) {
+        lines.push(`另有 ${valueSummary.unpricedCount} 个未收录单价模型未计入（已覆盖 ${formatLocalPercent(valueSummary.coverageRatio)} Token）`);
+      }
+    } else {
+      lines.push('当前范围内模型暂无公开参考单价');
+    }
+    return lines.join('\n');
+  }, [models.length, normalizedCurrency, normalizedRate, periodTotal, report?.range?.end, report?.range?.start, valueOptions, valueSummary]);
+  const valueHeaderTip = normalizedCurrency === 'CNY'
+    ? `按各模型公开 API 标准单价估算等效价值（当前币种：${localValueCurrencyLabel(normalizedCurrency)}，汇率 1 USD = ${normalizedRate} CNY；可在「设置 → 本机用量」调整）`
+    : `按各模型公开 API 标准单价估算等效价值（当前币种：${localValueCurrencyLabel(normalizedCurrency)}；可在「设置 → 本机用量」切换为人民币）`;
   const removable = typeof onExcludeModel === 'function';
   const allExpanded = groupBySeries && seriesGroups.length > 0 && seriesGroups.every((group) => expandedSeries.has(group.seriesKey));
 
@@ -81,6 +125,20 @@ export default function LocalUsageModelBreakdown({
     const agentsLine = localAgentsLine(row.agents, agentNames);
     const fullAgents = row.agents.map((id) => agentNames[id] || id).join(' + ');
     const ratio = cacheHitRatio(row);
+    const valueEstimate = estimateModelRowValue(row, pricingContext);
+    const valueLabel = valueEstimate ? formatLocalValueCompact(valueEstimate.usd, valueOptions) : '—';
+    const valueTipLine = valueEstimate
+      ? (normalizedCurrency === 'CNY'
+        ? `换算价值 约 ${formatLocalValueExact(valueEstimate.usd, valueOptions)}（${formatLocalValueExact(valueEstimate.usd, { currency: 'USD' })}）`
+        : `换算价值 约 ${formatLocalValueExact(valueEstimate.usd, valueOptions)}`)
+      : '换算价值 暂无公开参考单价（可在「设置 → 本机用量」更新价格库或手动补充）';
+    const pricingTipLine = valueEstimate
+      ? formatPricingUnitTooltip(valueEstimate.pricing, {
+        hasCacheWrite: (row.cacheWriteTokens || 0) > 0,
+        currency: normalizedCurrency,
+        usdToCnyRate: normalizedRate,
+      })
+      : null;
     const tip = [
       modelNameTooltip(row),
       fullAgents,
@@ -90,6 +148,8 @@ export default function LocalUsageModelBreakdown({
       `输出 ${formatLocalTokensExact(row.outputTokens)}`,
       row.extraTokens > 0 ? `其他 ${formatLocalTokensExact(row.extraTokens)}` : null,
       `合计 ${formatLocalTokensExact(row.totalTokens)} Token · ${formatLocalTokensExact(row.requests)} 次请求 · ${row.sessions} 个会话`,
+      valueTipLine,
+      pricingTipLine,
     ].filter(Boolean).join('\n');
     const barWidth = row.totalTokens > 0 && barMax > 0 ? Math.max(2, Math.round((row.totalTokens / barMax) * 100)) : 0;
     return <div key={`${nested ? 'child-' : ''}${row.modelKey}-${row.agents.join('-')}`} className={`local-cli-model-row${nested ? ' series-child-row' : ''}`} title={tip}>
@@ -101,6 +161,7 @@ export default function LocalUsageModelBreakdown({
         <div className="col-bar"><span className={`local-cli-total-bar${nested ? ' child' : ''}`} style={{ width: `${barWidth}%` }} /></div>
         <div className="col-total">{formatLocalTokensCompact(row.totalTokens)}</div>
       </div>
+      <div className={`col-value${valueEstimate ? '' : ' unpriced'}`}>{valueLabel}</div>
       <div className="col-cache">{ratio === null ? '—' : formatLocalPercent(ratio)}</div>
       <div className="col-share">{formatLocalPercent(row.share)}</div>
       {removable && <div className="col-action">
@@ -119,6 +180,10 @@ export default function LocalUsageModelBreakdown({
     <div className="local-cli-model-toolbar">
       <span className="local-cli-range-total" title={rangeTitle}>
         周期总计： <b>{models.length ? formatLocalTokensCompact(periodTotal) : '—'}</b> Token
+        {models.length > 0 && valueSummary.usd !== null && <>
+          <span className="local-cli-range-sep" aria-hidden="true"> · </span>
+          <span className="local-cli-range-value">约 <b>{formatLocalValueCompact(valueSummary.usd, valueOptions)}</b></span>
+        </>}
       </span>
       {groupBySeries && seriesGroups.length > 0 && <button
         type="button"
@@ -138,6 +203,7 @@ export default function LocalUsageModelBreakdown({
       <div className="local-cli-model-header" aria-hidden="true">
         <span className="col-model">{groupBySeries ? (hideAgentLabel ? '模型系列' : '模型系列 / 渠道') : (hideAgentLabel ? '模型' : '模型 / 渠道')}</span>
         <span className="col-usage">Token 用量</span>
+        <span className="col-value" title={valueHeaderTip}>换算价值</span>
         <span className="col-cache">缓存命中率</span>
         <span className="col-share">占比</span>
         {removable && <span className="col-action" />}
@@ -157,6 +223,16 @@ export default function LocalUsageModelBreakdown({
                   const agentsLine = localAgentsLine(series.agents, agentNames);
                   const fullAgents = series.agents.map((id) => agentNames[id] || id).join(' + ');
                   const ratio = cacheHitRatio(series);
+                  const seriesValue = summarizeModelsValue(series.items, pricingContext);
+                  const seriesValueLabel = seriesValue.usd !== null ? formatLocalValueCompact(seriesValue.usd, valueOptions) : '—';
+                  const seriesValueTip = seriesValue.usd !== null
+                    ? [
+                      normalizedCurrency === 'CNY'
+                        ? `换算价值 约 ${formatLocalValueExact(seriesValue.usd, valueOptions)}（${formatLocalValueExact(seriesValue.usd, { currency: 'USD' })}）`
+                        : `换算价值 约 ${formatLocalValueExact(seriesValue.usd, valueOptions)}`,
+                      seriesValue.unpricedCount > 0 ? `另有 ${seriesValue.unpricedCount} 个模型暂无参考单价未计入` : null,
+                    ].filter(Boolean).join(' · ')
+                    : '换算价值 暂无公开参考单价';
                   const tip = [
                     `${series.displayName} · ${series.modelCount} 个模型`,
                     fullAgents,
@@ -166,6 +242,7 @@ export default function LocalUsageModelBreakdown({
                     `输出 ${formatLocalTokensExact(series.outputTokens)}`,
                     series.extraTokens > 0 ? `其他 ${formatLocalTokensExact(series.extraTokens)}` : null,
                     `合计 ${formatLocalTokensExact(series.totalTokens)} Token · ${formatLocalTokensExact(series.requests)} 次请求`,
+                    seriesValueTip,
                   ].filter(Boolean).join('\n');
                   const barWidth = series.totalTokens > 0 && maxSeriesTotal > 0
                     ? Math.max(2, Math.round((series.totalTokens / maxSeriesTotal) * 100))
@@ -194,6 +271,7 @@ export default function LocalUsageModelBreakdown({
                         <div className="col-bar"><span className="local-cli-total-bar" style={{ width: `${barWidth}%` }} /></div>
                         <div className="col-total">{formatLocalTokensCompact(series.totalTokens)}</div>
                       </div>
+                      <div className={`col-value${seriesValue.usd !== null ? '' : ' unpriced'}`}>{seriesValueLabel}</div>
                       <div className="col-cache">{ratio === null ? '—' : formatLocalPercent(ratio)}</div>
                       <div className="col-share">{formatLocalPercent(series.share)}</div>
                       {removable && <div className="col-action">

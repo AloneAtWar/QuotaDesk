@@ -199,8 +199,16 @@ function App() {
   const [viewMenuOpen, setViewMenuOpen] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [theme, setTheme] = useState(() => initialConnection.theme || localStorage.getItem(THEME_KEY) || 'dark');
-  // 本机用量在远程页是只读会话:设置不落库,仅本页生效(合并同名模型、按系列合并开关等)
+  // 本机用量在远程页是只读会话:设置不落库,仅本页生效(合并同名模型、按系列合并开关等),
+  // 换算价值币种与汇率随电脑端设置同步
   const [localCliSettings, setLocalCliSettings] = useState({ localCliUsage: { enabled: true, mergeSameModels: true, groupBySeries: false } });
+  const effectiveLocalCliSettings = useMemo(() => ({
+    ...localCliSettings,
+    localCliUsage: {
+      ...(snapshot?.settings?.localCliUsage || {}),
+      ...(localCliSettings.localCliUsage || {}),
+    },
+  }), [localCliSettings, snapshot?.settings?.localCliUsage]);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
 
@@ -358,6 +366,9 @@ function App() {
       return requestJson(`/api/cli-usage/models?${params}`, token);
     },
     scanLocalCliUsage: () => (isDemo ? Promise.resolve(demoLocalCliSources) : requestJson('/api/cli-usage/scan', token, { method: 'POST' })),
+    getModelPricingCatalog: () => (isDemo
+      ? Promise.resolve({ source: null, fetchedAt: null, modelCount: 0, models: {} })
+      : requestJson('/api/cli-usage/pricing', token)),
   }), [token, isDemo]);
   window.quotaDesk = bridge;
 
@@ -444,7 +455,7 @@ function App() {
     <main ref={boardPull.ref} className={`main-shell content-area remote-main${inUsageView ? ' local-usage-mode' : ''}${selectedAccount ? ' history-mode' : ''}`}>
       <BoardPullRefreshIndicator pull={boardPull} hint="继续下拉刷新" />
       {loading && !snapshot ? <div className="remote-loading"><RefreshCw size={23} className="spinning" /><span>正在读取电脑上的额度</span></div> : snapshot ? <>
-        {selectedAccount ? <HistoryView key={selectedAccount.id} account={selectedAccount} provider={selectedProvider} onBack={closeHistory} settings={localCliSettings} setSettings={setLocalCliSettings} onToast={setToast} readOnly wasteWindowsOverride={selectedAccount.wasteWindows} /> : inUsageView ? <StatisticsView mode={inWasteView ? 'waste' : 'local-usage'} showNavigation={false} accounts={accounts} providers={providers} settings={localCliSettings} setSettings={setLocalCliSettings} Logo={Logo} api={bridge} onLocalApi={(api) => { localUsageApiRef.current = api; }} onLocalMeta={setLocalUsageMeta} onWasteApi={(api) => { wasteApiRef.current = api; }} onWasteMeta={setWasteMeta} /> : <>
+        {selectedAccount ? <HistoryView key={selectedAccount.id} account={selectedAccount} provider={selectedProvider} onBack={closeHistory} settings={effectiveLocalCliSettings} setSettings={setLocalCliSettings} onToast={setToast} readOnly wasteWindowsOverride={selectedAccount.wasteWindows} /> : inUsageView ? <StatisticsView mode={inWasteView ? 'waste' : 'local-usage'} showNavigation={false} accounts={accounts} providers={providers} settings={effectiveLocalCliSettings} setSettings={setLocalCliSettings} Logo={Logo} api={bridge} onLocalApi={(api) => { localUsageApiRef.current = api; }} onLocalMeta={setLocalUsageMeta} onWasteApi={(api) => { wasteApiRef.current = api; }} onWasteMeta={setWasteMeta} /> : <>
           <StatusView accounts={accounts} providers={providers} mode={mode} readOnly onOpenHistory={openHistory} lastSync={lastSync} reminderRules={snapshot.settings?.alerts === false ? [] : snapshot.settings?.reminderRules || []} testResults={{}} />
         </>}
       </> : !loading && <div className="remote-empty"><WifiOff size={23} /><strong>暂时无法读取额度</strong><span>请确认电脑正在运行并可通过配对地址访问</span></div>}

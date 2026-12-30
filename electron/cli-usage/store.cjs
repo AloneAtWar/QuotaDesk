@@ -375,6 +375,41 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
     return total;
   }
 
+  // 与 totalTokensAll 同口径的按模型分项汇总，用于本机用量统计卡估算全区间/期间的换算价值
+  modelTotalsAll(agentFilter, modelRules = null, sourceId = null, fromMs = null, toMs = null, excludedModels = null) {
+    const { table, params } = this.archiveTable(sourceId);
+    const { whereSql, values } = this.scopedFilters(params, agentFilter, fromMs, toMs);
+    const matchesModel = createModelRuleMatcher(modelRules, excludedModels);
+    const sql = `SELECT model, canonical_model_key, SUM(input_tokens) AS inputTokens, SUM(cache_read_tokens) AS cacheReadTokens, SUM(cache_write_tokens) AS cacheWriteTokens, SUM(output_tokens) AS outputTokens, SUM(extra_tokens) AS extraTokens, SUM(total_tokens) AS totalTokens FROM ${table}${whereSql} GROUP BY canonical_model_key, model`;
+    const groups = new Map();
+    for (const row of this.db.prepare(sql).iterate(...values)) {
+      if (!matchesModel(row.canonical_model_key, row.model)) continue;
+      const canonical = modelKeyForGrouping(row.canonical_model_key || canonicalModelKey(row.model));
+      const key = canonical || UNKNOWN_MODEL_FILTER_KEY;
+      let group = groups.get(key);
+      if (!group) {
+        group = {
+          modelKey: key,
+          displayName: canonical ? modelKeyForGrouping(modelDisplayName(row.model || row.canonical_model_key)) : '未知模型',
+          inputTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          outputTokens: 0,
+          extraTokens: 0,
+          totalTokens: 0,
+        };
+        groups.set(key, group);
+      }
+      group.inputTokens += Number(row.inputTokens) || 0;
+      group.cacheReadTokens += Number(row.cacheReadTokens) || 0;
+      group.cacheWriteTokens += Number(row.cacheWriteTokens) || 0;
+      group.outputTokens += Number(row.outputTokens) || 0;
+      group.extraTokens += Number(row.extraTokens) || 0;
+      group.totalTokens += Number(row.totalTokens) || 0;
+    }
+    return [...groups.values()];
+  }
+
   // 当前渠道与规则下可供筛选的全部模型（不含临时 excludedModels 剔除），
   // 供全局页和账号页的模型筛选面板展示与恢复。
   availableModels(agentFilter, modelRules = null, sourceId = null) {
@@ -487,6 +522,7 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
     const totalsFromMs = startDate ? queryFromMs : null;
     const totalsToMs = startDate ? queryToMs : null;
     const allHistoryTokens = this.totalTokensAll(agent, modelRules, sourceId, totalsFromMs, totalsToMs, excludedModels);
+    const modelTotals = this.modelTotalsAll(agent, modelRules, sourceId, totalsFromMs, totalsToMs, excludedModels);
     const earliest = this.earliestEventMs(agent, modelRules, sourceId, totalsFromMs, totalsToMs, excludedModels);
     const availableModels = this.availableModels(agent, modelRules, sourceId);
     const isVisible = createModelRuleMatcher(null, excludedModels);
@@ -497,6 +533,7 @@ ON CONFLICT(root_id) DO UPDATE SET agent = excluded.agent, label = excluded.labe
       archiveScope: { importedSources: Number(this.db.prepare('SELECT COUNT(*) AS count FROM usage_archive_sources WHERE enabled = 1').get().count) },
       matchedModels: modelRules == null ? [] : availableModels.filter(({ key }) => isVisible(key)),
       availableModels,
+      modelTotals,
       recordsByAgent: this.matchingRecordsByAgent(modelRules, sourceId),
       summary: {
         totalTokens: allHistoryTokens,

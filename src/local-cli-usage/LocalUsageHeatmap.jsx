@@ -2,9 +2,18 @@
 // 热力图结构与官方用量页同口径(组合 provider-heatmap 类),色阶改用
 // log1p + 当前筛选 P95,统计卡沿用相同四项指标语义。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Flame, TrendingUp, Trophy, X } from 'lucide-react';
-import { formatLocalTokensCompact, formatLocalTokensExact, formatLocalDayLabel, localHeatmapLevel, localHeatmapMax, localAgentsLine, modelNameTooltip, toModelFilterKey } from './local-cli-usage-format';
+import { Bot, Coins, TrendingUp, Trophy, X } from 'lucide-react';
+import { formatLocalTokensCompact, formatLocalTokensExact, formatLocalDayLabel, formatLocalPercent, localHeatmapLevel, localHeatmapMax, localAgentsLine, modelNameTooltip, toModelFilterKey } from './local-cli-usage-format';
 import { aggregateModelsBySeries } from './model-series';
+import {
+  DEFAULT_LOCAL_VALUE_CURRENCY,
+  DEFAULT_USD_TO_CNY_RATE,
+  formatLocalValueCompact,
+  formatLocalValueExact,
+  normalizeLocalValueCurrency,
+  normalizeUsdToCnyRate,
+  summarizeModelsValue,
+} from './model-pricing';
 import MergeSameModelsToggle from './MergeSameModelsToggle';
 import { ResizeHandle, useResizableHeight } from '../resize-handle';
 import { computeHeatmapCells, useHeatmapPan } from '../heatmap-pan';
@@ -16,7 +25,7 @@ const statCard = (key, icon, label, value, title) => (
   </div>
 );
 
-export default function LocalUsageHeatmap({ summary, selectedDate, onSelectDate, dayModels, dayModelsLoading, sources, selectedAgent, canMergeModels, mergeSameModels, onToggleMerge, periodMode = false, resizable = true, onExcludeModel, groupBySeries = false, onExcludeSeries }) {
+export default function LocalUsageHeatmap({ summary, selectedDate, onSelectDate, dayModels, dayModelsLoading, sources, selectedAgent, canMergeModels, mergeSameModels, onToggleMerge, periodMode = false, resizable = true, onExcludeModel, groupBySeries = false, onExcludeSeries, valueCurrency = DEFAULT_LOCAL_VALUE_CURRENCY, usdToCnyRate = DEFAULT_USD_TO_CNY_RATE, pricingContext = null }) {
   const days = useMemo(() => (summary?.days || []).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(String(day?.date))), [summary]);
   const heatmapRef = useRef(null);
   const wrapRef = useRef(null);
@@ -145,12 +154,32 @@ export default function LocalUsageHeatmap({ summary, selectedDate, onSelectDate,
     stepTo(base + delta);
   };
 
+  const normalizedCurrency = normalizeLocalValueCurrency(valueCurrency);
+  const normalizedRate = normalizeUsdToCnyRate(usdToCnyRate);
+  const valueOptions = useMemo(() => ({ currency: normalizedCurrency, usdToCnyRate: normalizedRate }), [normalizedCurrency, normalizedRate]);
+  const valueSummary = useMemo(() => summarizeModelsValue(summary?.modelTotals || [], pricingContext), [summary?.modelTotals, pricingContext]);
+  const valueTitle = useMemo(() => {
+    const scopeText = periodMode ? '该周期' : '全部已索引历史';
+    if (valueSummary.usd === null) return `${scopeText}暂无可换算的公开参考单价，可在「设置 → 本机用量」更新价格库或手动补充`;
+    const exact = formatLocalValueExact(valueSummary.usd, valueOptions);
+    const lines = [
+      normalizedCurrency === 'CNY'
+        ? `换算价值约 ${exact}（${formatLocalValueExact(valueSummary.usd, { currency: 'USD' })}，汇率 1 USD = ${normalizedRate} CNY）`
+        : `换算价值约 ${exact}`,
+      `按各模型公开 API 标准单价估算（${scopeText}）`,
+    ];
+    if (valueSummary.unpricedCount > 0) {
+      lines.push(`另有 ${valueSummary.unpricedCount} 个未收录单价模型未计入（已覆盖 ${formatLocalPercent(valueSummary.coverageRatio)} Token）`);
+    }
+    return lines.join('\n');
+  }, [normalizedCurrency, normalizedRate, periodMode, valueOptions, valueSummary]);
+
   const coverageLabel = info && info.coverageComplete === false ? '已覆盖区间 Token' : '累计消耗 Token';
   // 周期视图(浪费 → 查看期间本机消耗):统计卡与热力图标题都按期间口径描述
   const stats = info ? [
     statCard('tokens', <Bot size={13} />, periodMode ? '期间消耗 Token' : coverageLabel, formatLocalTokensCompact(info.totalTokens), periodMode ? `该周期消耗 ${formatLocalTokensExact(info.totalTokens)} Token` : `${formatLocalTokensExact(info.totalTokens)} Token(全部已索引历史)`),
     statCard('peak', <TrendingUp size={13} />, '峰值消耗 Token', formatLocalTokensCompact(info.peakTokens), `${periodMode ? '期间' : '近一年'}单日最高:${formatLocalTokensExact(info.peakTokens)} Token`),
-    statCard('streak', <Flame size={13} />, '当前连续', `${info.currentStreakDays} 天`, periodMode ? '从期间最后一天向前连续有 Token 的天数' : '从今天向前连续有 Token 的天数'),
+    statCard('value', <Coins size={13} />, periodMode ? '期间换算价值' : '换算价值', valueSummary.usd !== null ? formatLocalValueCompact(valueSummary.usd, valueOptions) : '—', valueTitle),
     statCard('longest', <Trophy size={13} />, '最长连续', `${info.longestStreakDays} 天`, periodMode ? '期间最长连续使用天数' : '全部已索引日期中的最长连续使用天数'),
   ] : [];
 

@@ -15,6 +15,13 @@ import HistoryPeriodPicker from './history-period-picker';
 import { formatExactPeriodLabel, resolvePeriodDateBounds } from './history-period';
 import UsageArchivesSettings from './local-cli-usage/UsageArchivesSettings';
 import WebDavSyncSettings from './local-cli-usage/WebDavSyncSettings';
+import LocalUsagePricingSettings from './local-cli-usage/LocalUsagePricingSettings';
+import {
+  localValueCurrencyLabel,
+  normalizeCustomModelPricing,
+  normalizeLocalValueCurrency,
+  normalizeUsdToCnyRate,
+} from './local-cli-usage/model-pricing';
 import { computeHeatmapCells, useHeatmapPan } from './heatmap-pan';
 import StatisticsView from './statistics/StatisticsView';
 import qrcode from 'qrcode-generator';
@@ -328,6 +335,9 @@ const normalizeSettings = (value = {}) => {
       // Windows 下默认连同 WSL 发行版内的 CLI 数据一起统计
       scanWsl: true,
       ...(value.localCliUsage && typeof value.localCliUsage === 'object' ? value.localCliUsage : {}),
+      valueCurrency: normalizeLocalValueCurrency(value.localCliUsage?.valueCurrency),
+      usdToCnyRate: normalizeUsdToCnyRate(value.localCliUsage?.usdToCnyRate),
+      customModelPricing: normalizeCustomModelPricing(value.localCliUsage?.customModelPricing),
     },
     proxyMode: ['direct', 'system', 'manual'].includes(value.proxyMode) ? value.proxyMode : 'system',
     proxyUrl: String(value.proxyUrl ?? ''),
@@ -3020,8 +3030,15 @@ function SettingsDrawer({ variant = 'desktop', accounts, providers, settings, se
     },
     {
       id: 'local-usage', category: 'monitoring', title: '本机用量', icon: SquareTerminal,
-      summary: settings.localCliUsage?.scanWsl !== false ? '包含 WSL 用量' : '不含 WSL 用量',
-      content: <section className="drawer-section"><Toggle checked={settings.localCliUsage?.scanWsl !== false} onChange={(value) => setSettings((old) => ({ ...old, localCliUsage: { ...(old.localCliUsage || {}), scanWsl: value } }))} label="统计 WSL 用量" description="未安装 WSL 时自动忽略" /></section>,
+      summary: `${localValueCurrencyLabel(settings.localCliUsage?.valueCurrency)} · ${settings.localCliUsage?.scanWsl !== false ? '包含 WSL 用量' : '不含 WSL 用量'}`,
+      help: <TitleHelp>换算价值按各模型公开 API 标准单价（区分新输入、缓存读取、缓存写入与输出）估算等效价值，仅供参考。单价按「自定义单价 &gt; 在线价格库（自动每日同步）&gt; 内置主流模型表」依次匹配，未收录单价的模型显示 — 且不计入总计。</TitleHelp>,
+      content: <section className="drawer-section">
+        <Toggle checked={settings.localCliUsage?.scanWsl !== false} onChange={(value) => setSettings((old) => ({ ...old, localCliUsage: { ...(old.localCliUsage || {}), scanWsl: value } }))} label="统计 WSL 用量" description="未安装 WSL 时自动忽略" />
+        <LocalUsagePricingSettings
+          localCliUsage={settings.localCliUsage}
+          onUpdate={(patch) => setSettings((old) => ({ ...old, localCliUsage: { ...(old.localCliUsage || {}), ...patch } }))}
+        />
+      </section>,
     },
     {
       id: 'history', category: 'data', title: '历史与备份', icon: History,

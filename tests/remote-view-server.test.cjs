@@ -274,3 +274,59 @@ test('静态文件：读取失败返回 500 并写日志，不再把请求吊住
     await session.close();
   }
 });
+
+test('远程快照：同步本机用量的换算价值币种、汇率、自定义单价与在线价格库', async () => {
+  const session = await bootServer({
+    modelPricingSync: {
+      getCatalog: () => ({
+        source: 'models.dev',
+        fetchedAt: '2026-12-30T06:00:00.000Z',
+        modelCount: 1,
+        models: { 'gpt-7.0-nova': { label: 'GPT-7.0 Nova', input: 6, cacheRead: 0.3, output: 30 } },
+      }),
+    },
+  });
+  try {
+    const pair = await session.call('/api/pair', { method: 'POST', body: { pairingKey: PAIRING_KEY, id: 'currency-phone', name: '手机' } });
+    const token = pair.body.token;
+    session.store.saveState({
+      accounts: [],
+      providers: [],
+      settings: {
+        localCliUsage: {
+          valueCurrency: 'CNY',
+          usdToCnyRate: 7.15,
+          customModelPricing: { 'my-model': { input: 1.5, cacheRead: 0.15, output: 6 } },
+        },
+      },
+    });
+    const cnySnap = await session.call('/api/snapshot', { token });
+    assert.equal(cnySnap.status, 200);
+    assert.deepEqual(cnySnap.body.settings.localCliUsage, {
+      valueCurrency: 'CNY',
+      usdToCnyRate: 7.15,
+      customModelPricing: { 'my-model': { input: 1.5, cacheRead: 0.15, output: 6 } },
+    });
+
+    const pricing = await session.call('/api/cli-usage/pricing', { token });
+    assert.equal(pricing.status, 200);
+    assert.equal(pricing.body.source, 'models.dev');
+    assert.equal(pricing.body.modelCount, 1);
+    assert.equal(pricing.body.models['gpt-7.0-nova'].output, 30);
+
+    session.store.saveState({
+      accounts: [],
+      providers: [],
+      settings: { localCliUsage: { valueCurrency: 'EUR', usdToCnyRate: -5 } },
+    });
+    const fallbackSnap = await session.call('/api/snapshot', { token });
+    assert.equal(fallbackSnap.status, 200);
+    assert.deepEqual(fallbackSnap.body.settings.localCliUsage, {
+      valueCurrency: 'USD',
+      usdToCnyRate: 6.68,
+      customModelPricing: {},
+    });
+  } finally {
+    await session.close();
+  }
+});

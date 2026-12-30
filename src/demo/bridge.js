@@ -62,7 +62,7 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
   };
   let state = {
     accounts: data.accounts, providers: data.providers,
-    settings: { theme, onboarded: true, widget: false, historyDays: 0, localCliUsage: { enabled: true, mergeSameModels: true, groupBySeries: false, scanWsl: false } },
+    settings: { theme, onboarded: true, widget: false, historyDays: 0, localCliUsage: { enabled: true, mergeSameModels: true, groupBySeries: false, scanWsl: false, valueCurrency: 'USD', usdToCnyRate: 6.68 } },
     lastSync: new Date(now).toISOString(), runtime: { running: false, checking: false, nextPollAt: null },
   };
   const accountFor = (id) => state.accounts.find((account) => account.id === id);
@@ -110,10 +110,21 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
       if (right.key === '__unknown__') return -1;
       return left.displayName.localeCompare(right.displayName, 'zh-Hans-CN');
     });
+    const modelTotalsMap = new Map();
+    for (const row of rows) {
+      const key = row.canonical || '__unknown__';
+      let item = modelTotalsMap.get(key);
+      if (!item) {
+        item = { modelKey: key, displayName: row.canonical ? modelLeaf(row.model) : '未知模型', ...emptyTokens() };
+        modelTotalsMap.set(key, item);
+      }
+      addTokens(item, row);
+    }
     return {
       range: { start, end, timezone: query.timezone || snapshot.timezone }, filter: clone(query),
       matchedModels: query.modelRules == null ? [] : [...new Map(rows.map((row) => [row.canonical, { key: row.canonical, displayName: modelLeaf(row.model) }])).values()],
       availableModels,
+      modelTotals: [...modelTotalsMap.values()],
       recordsByAgent: query.modelRules == null ? null : rowsByRule.reduce((counts, row) => ({ ...counts, [row.agent]: (counts[row.agent] || 0) + row.requests }), {}),
       summary: { ...totals, totalTokens: rows.reduce((sum, row) => sum + row.totalTokens, 0), coverageComplete: rows.every((row) => row.date >= start), peakTokens: Math.max(0, ...dayRows.map((row) => row.totalTokens)), currentStreakDays: counts.current, longestStreakDays: counts.longest, sessions: sessions.size, activeDays: dayRows.filter((row) => row.totalTokens > 0).length, cacheReuseRatio: cacheBase > 0 ? totals.cacheReadTokens / cacheBase : null },
       days: dayRows,
@@ -184,6 +195,9 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
     getHistory: async (id) => clone(data.history[id] || []), getCycles: async (id) => clone(data.cycles[id] || []),
     getLocalCliUsageSources: async (query = {}) => sourceScopedSources(query), scanLocalCliUsage: async () => clone(data.localUsage.sources),
     getLocalCliUsageSummary: async (query) => summary(query), getLocalCliUsageModels: async (query) => models(query),
+    getModelPricingCatalog: async () => ({ source: 'builtin', fetchedAt: null, modelCount: 0, models: {}, refreshing: false, error: '' }),
+    refreshModelPricingCatalog: async () => ({ source: 'models.dev', fetchedAt: new Date().toISOString(), modelCount: 0, models: {}, refreshing: false, error: '' }),
+    onModelPricingCatalogChanged: () => () => {},
     getUsageArchives: async () => clone(archiveState),
     onUsageArchivesChanged: () => () => {},
     updateUsageArchive: async (query) => {
