@@ -9,10 +9,21 @@ const RELIABLE_FACTOR = 2;          // 最后观测距重置 ≤ 2×轮询中位
 const FALLBACK_POLL_MS = 5 * 60_000;
 const REFILL_EPS = 5;               // 剩余率回升 ≥5 个百分点视为额度回补（重置的必要证据）
 const MERGE_TOL_MS = 6 * 60 * 60_000; // 归档合并时「同一周期」的结束时间容差：不同批次扫描的锚点会差几分钟
+// 改期后开启的新周期实际时长须达到标称周期的 80% 才算完整周期；被厂商往前改短的不计入统计
+const MIN_FULL_CYCLE_RATIO = 0.8;
+// 毛刺过滤参数：单/双点 resetAt 串号跳回、以及短时间内假 100% 平台一步精准回落原值
+const EARLY_GLITCH_LOOKAHEAD = 2;
+const REFILL_GLITCH_WINDOW_MS = 4 * 60 * 60_000;
+// 周期档案允许的 kind：只有完整自然周期 natural（且 reliable）参与浪费统计；
+// early（提前重置刷新时间的前段）、refill（未改刷新时间中途回满的前/中段）、
+// refill_tail（中途回满后跑完原周期剩余时间的尾段）、short（改期后不满标称时长的短周期）均单独成柱、不计入统计
+const CYCLE_KINDS = ['natural', 'early', 'refill', 'refill_tail', 'short'];
 // Antigravity 的池窗口（含单模型特例池的动态 key）：带 _7d 后缀的都是 7 天周期额度
 const AGY_POOL_7D_RE = /^agy_.+_7d$/;
 // 周期型窗口（有自然到期边界、可归档浪费）：周 / 月 + Antigravity 的 7 天池
 const isCycleWindowKey = (key) => key === 'weekly' || key === 'monthly' || AGY_POOL_7D_RE.test(key);
+// 统一统计口径：只有可靠、完整自然结束且非旧版合并回补的记录计入平均与累计
+const isCountedCycle = (record) => record?.reliable === true && record?.kind === 'natural' && !record?.refill;
 
 // 兼容数值/纯数字字符串的 epoch 时间戳（如 Z.ai 直接返回毫秒数）：≥1e12 按毫秒，否则按秒
 const ts = (value) => {
@@ -34,11 +45,11 @@ const medianGapMs = (points) => {
 // 相邻两个快照间该窗口是否结束了旧周期；返回 null（同周期）或 { kind, end }
 // 判据看 resetAt 的改期 + 剩余率是否回补（重置必然伴随回补）：
 // - natural：旧 resetAt 已被两次轮询跨过（含电脑关机断档期间跨过的）且剩余率有回补（或旧值已接近满格，回补不可见）→ 旧周期自然到期，end = 旧 resetAt
-// - early：旧 resetAt 还没到期就被改期且剩余率明显回升 → 厂商提前重置；
+// - early：旧 resetAt 还没到期就被改期且剩余率明显回升 → 厂商提前重置刷新时间；
 //   真实清零时刻发生在两次轮询之间、观测不到，end ≈ 最后观测时间
 // - resetAt 没变（抖动容差内）、或随轮询同步后移（滑动窗口，步长≈轮询间隔）→ 同一周期；
-//   例外是「剩余率回补但 resetAt 没变」（Kimi 提前回满额度）——配对层面无法判定，
-//   由 extractCycles 挂起候选并向后看一个观测点确认后才归档
+//   例外是「剩余率回补但 resetAt 没变」（Antigravity/Kimi 提前回满而不改刷新时间）——配对层面无法判定，
+//   由 extractCycles 前瞻去毛刺后拆成 refill + refill_tail（均不计入统计）
 // - 改期但剩余率没有回升：旧时刻已过 → 厂商推迟了重置；旧时刻未到 → 滑动窗口重新锚定。
 //   两种情况都没有发生重置，同一周期（如整周没用、resetAt=now+7d 一直滑动的窗口）
 // - resetAt 缺失 → 单点无法判定；由 extractCycles 记住最后一个带 resetAt 的快照，恢复后再比对
@@ -64,7 +75,7 @@ const detectCycleClose = (prev, curr, prevAt, currAt) => {
 };
 
 // 归档一条周期记录：end/observedAt 的间隔即失真程度，reliable 在归档时按当时轮询节奏算好
-const buildCycleRecord = (windowKey, prev, fromMs, close, medianMs) => {
+const buildCycleRecord = (windowKey, prev, fromMs, close, medianMs, extra = null) => {
   const pair = realQuotaPair(prev.sample.amount, prev.sample.limit, prev.sample.unit);
   return {
     window: windowKey,
@@ -77,6 +88,7 @@ const buildCycleRecord = (windowKey, prev, fromMs, close, medianMs) => {
     limit: pair.limit,
     gapMs: Math.max(0, close.end - prev.atMs),
     reliable: close.kind === 'natural' && (close.end - prev.atMs) <= RELIABLE_FACTOR * medianMs,
+    ...(extra || {}),
   };
 };
 
@@ -93,108 +105,215 @@ const naturalCycleStartMs = (windowKey, endMs) => {
   return null;
 };
 
-// 从历史快照提取某账号的周期档案（回填与增量共用：每次全量扫描，靠 mergeCycles 去重）
-// resetAt 暂时缺失的处理：记住最后一个带 resetAt 的快照，等恢复后拿新值与它比较（相同=同周期）；
-// 若直到历史末尾都没恢复，则把「消失」本身认定为一次周期结束——旧 resetAt 已被跨过算自然到期，否则算提前重置
-// 剩余率回补但 resetAt 没变（Kimi 提前回满额度）：厂商不把回补和改期一起下发，resetAt 判据看不到。
-// 此时挂起候选、向后看一个观测点：仍比回补前高 ≥REFILL_EPS → 真回补；弹回原值附近 → 单点毛刺（Copilot 假数据），候选作废。
-// 真回补不结束周期：原定重置照常到来，见 refilledCycleRecords
-
-// 回补周期归档。回补后到原定重置之间只剩几个小时，这段附赠额度到期时几乎满格，
-// 单独成档会被记成「整周浪费 100%」。原定重置自然到来时把回补前后合成一个周期：
-// 浪费取回补那一刻的剩余（本周期额度真正没用掉的部分，回补前一个轮询间隔内观测到，精度与自然到期相当），
-// 回补后的附赠额度只记在 refill 附注里、不计入统计。
-// 回补后又被厂商提前改期结束的周期不完整，退回两条 early 记录（均不计入）
-const refilledCycleRecords = (windowKey, refill, last, close, medianMs) => {
-  const { base, rise } = refill;
-  if (close.kind !== 'natural') return [
-    buildCycleRecord(windowKey, base, refill.fromMs, { kind: 'early', end: base.atMs }, medianMs),
-    buildCycleRecord(windowKey, last, rise.atMs, close, medianMs),
-  ];
-  const startMs = refill.fromEarly ? refill.fromMs : (naturalCycleStartMs(windowKey, close.end) ?? refill.fromMs);
-  const gapMs = Math.max(0, rise.atMs - base.atMs); // 真实回补时刻落在 base 与 rise 两次观测之间
-  return [{
-    ...buildCycleRecord(windowKey, base, startMs, close, medianMs),
-    gapMs,
-    reliable: gapMs <= RELIABLE_FACTOR * medianMs,
-    refill: {
-      at: new Date(rise.atMs).toISOString(),
-      count: refill.count,
-      remaining: Number(last.sample.remaining) || 0,
-      observedAt: new Date(last.atMs).toISOString(),
-    },
-  }];
+// 套餐扩容判断：总量 limit 变大而绝对已用量未减少，剩余率上升并非额度回补
+const isLimitUpgrade = (prevSample, currSample) => {
+  const prevPair = realQuotaPair(prevSample.amount, prevSample.limit, prevSample.unit);
+  const currPair = realQuotaPair(currSample.amount, currSample.limit, currSample.unit);
+  if (prevPair.limit == null || currPair.limit == null || prevPair.amount == null || currPair.amount == null) return false;
+  if (currPair.limit <= prevPair.limit) return false;
+  const prevUsed = prevPair.limit - prevPair.amount;
+  const currUsed = currPair.limit - currPair.amount;
+  return currUsed >= prevUsed - 1;
 };
 
+// 检测 early 跳变是否为短暂单/双点毛刺（如 Antigravity 串号或接口抖动：resetAt 跳走一两点后精准跳回原 resetAt）
+const isTransientEarlyGlitch = (entries, index, prev) => {
+  const prevReset = prev.resetMs;
+  const prevRem = Number(prev.sample.remaining);
+  const startAt = entries[index].atMs;
+  let seenValid = 0;
+  for (let j = index + 1; j < entries.length && seenValid < EARLY_GLITCH_LOOKAHEAD; j += 1) {
+    const next = entries[j];
+    if (next.atMs - startAt > REFILL_GLITCH_WINDOW_MS) break;
+    if (next.resetMs == null) continue;
+    seenValid += 1;
+    if (Math.abs(next.resetMs - prevReset) <= RESET_JITTER_MS) {
+      const nextRem = Number(next.sample.remaining);
+      if (!Number.isFinite(prevRem) || !Number.isFinite(nextRem) || nextRem <= prevRem + REFILL_EPS) return true;
+    }
+  }
+  return false;
+};
+
+// 前瞻裁决「resetAt 未变但剩余率跃升 ≥REFILL_EPS」的候选：
+// - pending：位于历史末尾、尚无后续观测确认，暂不切周期（防实时单点毛刺误切）
+// - glitch：单点毛刺（下一点跌回）或短时间假满平台（数小时内保持高位后一步精准跌回原值，如 Copilot 2h 假 100%）
+// - confirmed：真回补，切开前段（refill）并标记后续直到原 resetAt 的尾段（refill_tail）
+const inspectSameResetRefill = (entries, riseIdx, base) => {
+  const rise = entries[riseIdx];
+  const baseRem = Number(base.sample.remaining);
+  const riseRem = Number(rise.sample.remaining);
+  const jump = riseRem - baseRem;
+
+  // 找第一个带有效 remaining 的后续点（1 点毛刺与末尾未决判据）
+  let firstIdx = -1;
+  for (let j = riseIdx + 1; j < entries.length; j += 1) {
+    if (Number.isFinite(Number(entries[j].sample.remaining))) { firstIdx = j; break; }
+  }
+  if (firstIdx < 0) return { status: 'pending' };
+
+  const first = entries[firstIdx];
+  const firstRem = Number(first.sample.remaining);
+  // 下一点仍同 resetAt 且跌回回补前附近 → 经典单点毛刺
+  if (first.resetMs != null && Math.abs(first.resetMs - base.resetMs) <= RESET_JITTER_MS && firstRem - baseRem < REFILL_EPS) {
+    return { status: 'glitch', skipUntil: riseIdx };
+  }
+
+  // 多点短暂假满平台检测（如连续 2 小时假 100%、随后一步精确跌回原值 87.4%）：
+  // 期间保持在跃升后的平台高位（未逐步消费），并在短窗口内一步回落到原值 ±1 个百分点内
+  let prevPlateauRem = riseRem;
+  for (let k = riseIdx + 1; k < entries.length; k += 1) {
+    const curr = entries[k];
+    if (curr.atMs - rise.atMs > REFILL_GLITCH_WINDOW_MS) break;
+    if (curr.resetMs != null && Math.abs(curr.resetMs - base.resetMs) > RESET_JITTER_MS) break;
+    const remK = Number(curr.sample.remaining);
+    if (!Number.isFinite(remK)) continue;
+    if (Math.abs(remK - baseRem) <= 1 && prevPlateauRem - remK >= jump * 0.85) {
+      return { status: 'glitch', skipUntil: k - 1 };
+    }
+    if (remK < riseRem - 1) break; // 已开始正常逐步消耗，非假满平台
+    prevPlateauRem = remK;
+  }
+
+  return { status: 'confirmed' };
+};
+
+// 从历史快照提取某账号的周期档案（回填与增量共用：每次全量扫描，靠 mergeCycles 去重）
+// 规则：
+// - 只有「完整跑满周期」才以 kind='natural' 计入浪费统计。
+// - 提前回满 + resetAt 变了（重置刷新时间）：前一段归档为 early（不计入），后一段以新周期起算；
+//   若后一段完整跑满（实际时长 ≥ 标称周期 80%）且自然到期则记 natural 正常计入，若被改短不足 80% 则记 short（不计入）。
+// - 提前回满/回补 + resetAt 没变（未重置刷新时间）：每次回满各自切出一根 refill 柱，
+//   最后跑到原定 resetAt 结束的剩余段记为 refill_tail 柱；这几根非完整段分开展示、均不计入统计。
+// - resetAt 暂时缺失：记住最后一个带 resetAt 的快照，恢复后再比对；若直到末尾都未恢复则认定周期结束。
 const extractCycles = (points, windowKeys) => {
   const median = medianGapMs(points);
   const records = [];
   for (const key of windowKeys || []) {
-    let prev = null;         // 最后一个带 resetAt 的快照
-    let lastSeenAtMs = null; // 该窗口最后一个有数据的快照时间（含 resetAt 缺失的）
-    let sawMissing = false;  // prev 之后是否出现过 resetAt 缺失的点
-    let cycleFromMs = null;
-    let cycleFromEarly = false; // 当前周期是否由提前重置开启：自然到期时不再按标称周期倒推 from
-    let pendingRefill = null;   // 回补候选 { base: 回补前最后稳定点, rise: 回补后的第一个点 }
-    let refill = null;          // 本周期已确认的回补 { base, rise, fromMs, fromEarly, count }，原定重置到来时合并归档
-    const closeCycle = (last, close) => {
-      if (refill) { records.push(...refilledCycleRecords(key, refill, last, close, median)); return; }
-      const fallbackFromMs = cycleFromMs ?? last.atMs;
-      const startMs = close.kind === 'natural' && !cycleFromEarly
-        ? (naturalCycleStartMs(key, close.end) ?? fallbackFromMs)
-        : fallbackFromMs;
-      records.push(buildCycleRecord(key, last, startMs, close, median));
-    };
+    const entries = [];
     for (const point of points || []) {
       const sample = point.windows?.[key];
       const atMs = ts(point.at);
       if (!sample || !atMs) continue;
-      lastSeenAtMs = atMs;
-      if (!ts(sample.resetAt)) { if (prev) sawMissing = true; continue; }
-      if (!prev) { prev = { sample, atMs }; cycleFromMs = atMs; continue; }
-      // 回补候选裁决：仍比回补前高 → 真回补，记住回补前状态（同周期多次回补只认第一次），基线切到回补后的档位
-      if (pendingRefill) {
-        const refillRem = Number(sample.remaining);
-        const baseRem = Number(pendingRefill.base.sample.remaining);
-        if (Number.isFinite(refillRem)) {
-          if (refillRem - baseRem >= REFILL_EPS) {
-            const { base, rise } = pendingRefill;
-            if (refill) refill.count += 1;
-            else refill = { base, rise, fromMs: cycleFromMs ?? base.atMs, fromEarly: cycleFromEarly, count: 1 };
-            prev = rise; // 回补后的观测与当前点继续配对（可能与自然到期重合）
-          }
-          pendingRefill = null;
-        }
-        // 剩余率缺失：候选继续挂起，先按当前基线配对
+      entries.push({ sample, atMs, resetMs: ts(sample.resetAt) });
+    }
+    if (!entries.length) continue;
+
+    let prev = null;            // 最后一个带有效 resetAt 的快照
+    let lastSeenAtMs = null;    // 该窗口最后一个有数据的快照时间（含 resetAt 缺失）
+    let sawMissing = false;     // prev 之后是否出现过 resetAt 缺失的点
+    let cycleFromMs = null;
+    // 当前周期段的起点来源：initial（历史首段）/ natural（正常到期新开）/ early（resetAt 改期新开）/ refill（未改 resetAt 中途回满后余段）
+    let cycleOrigin = 'initial';
+
+    // 锚定自然/首段的真实起点：若空闲滑动期拉早了 cycleFromMs，收敛到标称起点
+    const anchorStartMs = (endRefMs, lastAtMs) => {
+      const fallback = cycleFromMs ?? lastAtMs;
+      if (cycleOrigin !== 'initial' && cycleOrigin !== 'natural') return fallback;
+      const nominal = endRefMs != null ? naturalCycleStartMs(key, endRefMs) : null;
+      return nominal != null && nominal <= lastAtMs ? nominal : fallback;
+    };
+
+    const closeNatural = (last, endMs) => {
+      const fallbackFromMs = cycleFromMs ?? last.atMs;
+      if (cycleOrigin === 'refill') {
+        records.push(buildCycleRecord(key, last, fallbackFromMs, { kind: 'refill_tail', end: endMs }, median));
+        return;
       }
+      const nominalStart = naturalCycleStartMs(key, endMs);
+      if (cycleOrigin === 'early') {
+        const nominalMs = nominalStart != null ? endMs - nominalStart : null;
+        const actualMs = endMs - fallbackFromMs;
+        if (nominalMs != null && actualMs < nominalMs * MIN_FULL_CYCLE_RATIO) {
+          records.push(buildCycleRecord(key, last, fallbackFromMs, { kind: 'short', end: endMs }, median));
+          return;
+        }
+        // 改期后开启了完整新周期（如 resetAt=now+7d）；若之后空闲滑动拉长了周期，起点收敛到标称起点
+        const startMs = nominalStart != null && fallbackFromMs < nominalStart ? nominalStart : fallbackFromMs;
+        records.push(buildCycleRecord(key, last, startMs, { kind: 'natural', end: endMs }, median));
+        return;
+      }
+      const startMs = nominalStart ?? fallbackFromMs;
+      records.push(buildCycleRecord(key, last, startMs, { kind: 'natural', end: endMs }, median));
+    };
+
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i];
+      const { sample, atMs, resetMs } = entry;
+      lastSeenAtMs = atMs;
+      if (resetMs == null) { if (prev) sawMissing = true; continue; }
+      if (!prev) { prev = entry; cycleFromMs = atMs; cycleOrigin = 'initial'; continue; }
+
       const close = detectCycleClose(prev.sample, sample, prev.atMs, atMs);
       if (close) {
-        closeCycle(prev, close);
-        // 新周期的起点：自然到期 = 旧周期结束时刻；提前重置 ≈ 当前观测时间
-        cycleFromMs = close.kind === 'natural' ? close.end : atMs;
-        cycleFromEarly = close.kind !== 'natural';
-        pendingRefill = null; // 周期已结束，未决的回补候选作废
-        refill = null;
+        if (close.kind === 'early' && isTransientEarlyGlitch(entries, i, prev)) {
+          // 单/双点 resetAt 异常跳变后迅速跳回原周期，直接忽略该异常点
+          continue;
+        }
+        if (close.kind === 'natural') {
+          closeNatural(prev, close.end);
+          cycleFromMs = close.end;
+          cycleOrigin = 'natural';
+        } else {
+          // early：resetAt 变了，前一段记 early 不计入；新段以当前观测起算，后续完整自然到期即计入
+          const startMs = cycleOrigin === 'initial' || cycleOrigin === 'natural'
+            ? (() => {
+              const nominal = naturalCycleStartMs(key, prev.resetMs);
+              return nominal != null && nominal > (cycleFromMs ?? prev.atMs) && nominal <= prev.atMs
+                ? nominal : (cycleFromMs ?? prev.atMs);
+            })()
+            : (cycleFromMs ?? prev.atMs);
+          records.push(buildCycleRecord(key, prev, startMs, close, median));
+          cycleFromMs = atMs;
+          cycleOrigin = 'early';
+        }
+        sawMissing = false;
+        prev = entry;
+        continue;
       }
-      sawMissing = false;
-      // 回补候选：resetAt 没变但剩余率突升 ≥REFILL_EPS；仅周期型窗口（滑动窗口的回升是正常滚动）
-      if (!pendingRefill && isCycleWindowKey(key)
-        && Math.abs(ts(sample.resetAt) - ts(prev.sample.resetAt)) <= RESET_JITTER_MS
+
+      // 同 resetAt 下的额度跃升（仅周期型窗口）：去毛刺后拆成 refill 前段，并标记后续为 refill_tail 余段
+      if (isCycleWindowKey(key)
+        && Math.abs(resetMs - prev.resetMs) <= RESET_JITTER_MS
         && Number.isFinite(Number(prev.sample.remaining)) && Number.isFinite(Number(sample.remaining))
-        && Number(sample.remaining) - Number(prev.sample.remaining) >= REFILL_EPS) {
-        pendingRefill = { base: prev, rise: { sample, atMs } };
-        continue; // 回补点先不接入配对链，基线保持在回补前
+        && Number(sample.remaining) - Number(prev.sample.remaining) >= REFILL_EPS
+        && !isLimitUpgrade(prev.sample, sample)) {
+        const verdict = inspectSameResetRefill(entries, i, prev);
+        if (verdict.status === 'pending') {
+          // 末尾尚无下一点确认：保持基线不动，等下一次轮询裁决
+          sawMissing = false;
+          continue;
+        }
+        if (verdict.status === 'glitch') {
+          i = verdict.skipUntil;
+          sawMissing = false;
+          continue;
+        }
+        // 已确认真回补：切出当前段（refill，不计入），并以回补时刻开启同周期余段（refill_tail 候选）
+        const startMs = anchorStartMs(prev.resetMs, prev.atMs);
+        records.push(buildCycleRecord(key, prev, startMs, { kind: 'refill', end: prev.atMs }, median, {
+          refillAt: new Date(atMs).toISOString(),
+          refillTo: Number(sample.remaining) || 0,
+          resetAt: new Date(prev.resetMs).toISOString(),
+        }));
+        cycleFromMs = atMs;
+        cycleOrigin = 'refill';
+        sawMissing = false;
+        prev = entry;
+        continue;
       }
-      prev = { sample, atMs };
+
+      sawMissing = false;
+      prev = entry;
     }
+
     // resetAt 消失后一直没恢复：归档一次周期结束。end 的取法与恢复后桥接判定一致，日后恢复不会重复归档
     if (prev && sawMissing) {
-      const prevReset = ts(prev.sample.resetAt);
-      const close = prevReset <= lastSeenAtMs + RESET_JITTER_MS
-        ? { kind: 'natural', end: prevReset }
-        : { kind: 'early', end: prev.atMs };
-      if (refill) closeCycle(prev, close);
-      else records.push(buildCycleRecord(key, prev, cycleFromMs ?? prev.atMs, close, median));
+      if (prev.resetMs <= lastSeenAtMs + RESET_JITTER_MS) {
+        closeNatural(prev, prev.resetMs);
+      } else {
+        records.push(buildCycleRecord(key, prev, cycleFromMs ?? prev.atMs, { kind: 'early', end: prev.atMs }, median));
+      }
     }
   }
   return records.sort((a, b) => a.end.localeCompare(b.end));
@@ -203,11 +322,11 @@ const extractCycles = (points, windowKeys) => {
 // 合并已有档案与新提取的记录（每次全量扫描调用）：
 // - 旧记录按 窗口+类型+相近结束时间 匹配新记录，匹配到就用新记录覆盖——
 //   全量历史算出的 from/reliable 更准，且不同批次扫描的 end 锚点会差几分钟，按精确值去重会留下重复
-// - 例外：旧记录可靠而新提取失真时不覆盖。永久保留模式下超过 30 天的历史已降采样为
+// - 例外：旧记录可靠（且非旧版合并回补口径）而新提取失真时不覆盖。永久保留模式下超过 30 天的历史已降采样为
 //   每小时一点，重提取的观测点只能落在整点附近，gap 被拉长到接近一小时，reliable 判据
 //   （≤2×当前轮询中位间隔）必然不满足；可靠档案只应被同样可靠的重算更新，否则当时按
 //   全分辨率归档的记录会在越过降采样线后被改写成失真记录
-// - 落在本次历史覆盖范围内的旧记录若新链条里没有对应 → 旧算法的误报，丢弃；
+// - 落在本次历史覆盖范围内的旧记录若新链条里没有对应 → 旧算法的误报或旧版合并回补记录，丢弃；
 //   覆盖范围之前的历史已裁剪或来自导入，无法重算，原样保留
 const mergeCycles = (existing, extracted, coveredFromMs = null) => {
   const fresh = extracted || [];
@@ -221,8 +340,8 @@ const mergeCycles = (existing, extracted, coveredFromMs = null) => {
   const kept = (existing || []).filter((record) => {
     const match = nearMatch(record);
     if (match) {
-      // 新记录合并了回补（旧档案是回补后的短周期）属于口径修正而非降级，一律覆盖
-      const keepOld = record.reliable === true && match.reliable !== true && !(match.refill && !record.refill);
+      // 旧版带 refill 合并口径的记录（如多点毛刺误判）一律允许被新提取覆盖，不做防降级锁死
+      const keepOld = record.reliable === true && !record.refill && match.reliable !== true;
       if (keepOld) downgraded.add(match);
       return keepOld;
     }
@@ -235,8 +354,8 @@ const mergeCycles = (existing, extracted, coveredFromMs = null) => {
 
 // 读取档案时清洗：同一 窗口+类型 结束时间相近的重复记录（早期只增不覆盖的合并留下的）
 // 合并为一条，保留更可信的（reliable 优先，观测点更晚的 end 锚点更准），
-// natural 记录的起点只把早于标称周期的链式漂移修正回来——紧跟提前重置的短周期
-// from 晚于标称起点（= 回补时刻），保留不动
+// natural 记录的起点只把早于标称周期的链式漂移修正回来——紧跟提前重置的新周期
+// from 晚于标称起点时保留不动
 const dedupeCycles = (cycles) => {
   const list = (cycles || []).slice().sort((a, b) => a.end.localeCompare(b.end) || a.kind.localeCompare(b.kind));
   const out = [];
@@ -261,8 +380,8 @@ const dedupeCycles = (cycles) => {
 };
 
 const preferCycle = (candidate, current) => {
-  // 合并了回补的记录取代同一结束时刻的回补后短周期（旧口径留下的）
-  if (Boolean(candidate.refill) !== Boolean(current.refill)) return Boolean(candidate.refill);
+  // 新口径无合并 refill 附注的记录优先于同时间旧版合并记录
+  if (Boolean(candidate.refill) !== Boolean(current.refill)) return !candidate.refill;
   if (candidate.reliable === true && current.reliable !== true) return true;
   if (current.reliable === true && candidate.reliable !== true) return false;
   return (Date.parse(candidate.observedAt || '') || 0) >= (Date.parse(current.observedAt || '') || 0);
@@ -278,10 +397,10 @@ const purgeGhostCycles = (cycles) => {
   return list.filter((record) => !(record.kind === 'early' && naturalObserved.has(record.observedAt)));
 };
 
-// 浪费统计聚合：只有「可靠 + 自然到期」的周期计入平均与累计；失真/提前重置只展示不统计
+// 浪费统计聚合：只有「可靠 + 完整自然到期」的周期计入平均与累计；失真/提前重置/中途回满及余段只展示不统计
 const computeWasteStats = (cycles, windowKey) => {
   const list = (cycles || []).filter((record) => record.window === windowKey);
-  const good = list.filter((record) => record.reliable && record.kind === 'natural');
+  const good = list.filter(isCountedCycle);
   const sum = good.reduce((total, record) => total + record.remaining, 0);
   return {
     cycles: list.length,
@@ -337,4 +456,4 @@ const repairDowngradedCycles = (current, backups) => {
   return { cycles: next, repaired };
 };
 
-module.exports = { medianGapMs, detectCycleClose, extractCycles, mergeCycles, dedupeCycles, purgeGhostCycles, computeWasteStats, resolveWasteWindows, matchesWasteWindowKey, naturalCycleStartMs, repairDowngradedCycles, isCycleWindowKey, AGY_POOL_7D_RE, RESET_JITTER_MS, RELIABLE_FACTOR, REFILL_EPS, MERGE_TOL_MS };
+module.exports = { medianGapMs, detectCycleClose, extractCycles, mergeCycles, dedupeCycles, purgeGhostCycles, computeWasteStats, resolveWasteWindows, matchesWasteWindowKey, naturalCycleStartMs, repairDowngradedCycles, isCycleWindowKey, isCountedCycle, CYCLE_KINDS, AGY_POOL_7D_RE, RESET_JITTER_MS, RELIABLE_FACTOR, REFILL_EPS, MERGE_TOL_MS, MIN_FULL_CYCLE_RATIO };

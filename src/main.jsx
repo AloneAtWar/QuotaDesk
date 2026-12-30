@@ -27,7 +27,7 @@ import { useBoardPullRefresh } from './use-board-pull-refresh';
 import { BoardPullRefreshIndicator } from './board-pull-refresh-indicator';
 import { accountRefreshFeedback, TransientToast, useTransientToast } from './transient-toast';
 import { buildRefreshQueues, getUpcomingRefreshItems } from './upcoming-refresh';
-import { isCycleWindowKey, wasteWindowLabel } from './waste-statistics';
+import { isCountedCycle, isCycleWindowKey, wasteWindowLabel } from './waste-statistics';
 import { currencySymbol, isBalanceKey, normalizeBalanceHistoryPoints } from './balance-currency';
 import { isDefaultWidgetOrder, moveOrderIndex, orderWidgetWindows, resolveAccountWidgetOrderItems, widgetMeterShort, windowDisplayLabel } from './widget-window-order';
 import './styles.css';
@@ -1409,6 +1409,15 @@ const formatWasteGap = (gapMs) => {
   if (minutes < 24 * 60) return `${Math.round(minutes / 60)} 小时`;
   return `${Math.round(minutes / (24 * 60))} 天`;
 };
+// 分段周期的实际持续时长（用于非完整段详情）：48 小时内精确到小时，以上精确到 0.1 天
+const formatCycleSpan = (fromIso, endIso) => {
+  const spanMs = Date.parse(endIso) - Date.parse(fromIso);
+  if (!Number.isFinite(spanMs) || spanMs <= 0) return '';
+  const minutes = Math.round(spanMs / 60000);
+  if (minutes < 60) return `${Math.max(1, minutes)} 分钟`;
+  if (minutes < 48 * 60) return `${Math.round(minutes / 60)} 小时`;
+  return `${(spanMs / 86_400_000).toFixed(1).replace(/\.0$/, '')} 天`;
+};
 
 // 浪费统计视图：每根柱子是一个周期区间（最新在右），柱高 = 周期末剩余百分比（即浪费率）
 // 右键(触屏长按)周期柱可按该周期查看本机消耗 / 官方用量 / 趋势
@@ -1437,44 +1446,81 @@ function WasteView({ account, wasteWindows, onViewLocalUsage, onViewProviderUsag
   const windowCycles = useMemo(() => (cycles || []).filter((cycle) => cycle.window === curWindow)
     .sort((a, b) => new Date(a.end).getTime() - new Date(b.end).getTime()), [cycles, curWindow]);
   // 进行中的当前周期：来自实时额度数据，不在周期档案里；停用账号的实时数据冻结在停用时刻，
-  // resetAt 已成过去时，不能当成“进行中”展示
+  // resetAt 已成过去时，不能当成“进行中”展示。若本周期刚发生不改 resetAt 的中途回满，
+  // 进行中柱子从回满时刻起算并标注为回满余段（到期不计入统计）
   const meter = (account.windows || []).find((item) => item.key === curWindow);
-  const nowCycle = useMemo(() => (meter?.resetAt && !account.disabled ? {
-    now: true, remaining: Math.max(0, Math.min(100, Math.round(meter.remaining))),
-    from: wasteCycleStart(meter.resetAt, curWindow), end: meter.resetAt,
-  } : null), [meter, curWindow, account.disabled]);
+  const nowCycle = useMemo(() => {
+    if (!meter?.resetAt || account.disabled) return null;
+    const resetMs = Date.parse(meter.resetAt);
+    const last = windowCycles.at(-1);
+    const afterRefill = Boolean(last && last.kind === 'refill' && last.resetAt
+      && Number.isFinite(resetMs) && Math.abs(Date.parse(last.resetAt) - resetMs) <= 5 * 60_000);
+    return {
+      now: true,
+      afterRefill,
+      remaining: Math.max(0, Math.min(100, Math.round(meter.remaining))),
+      from: afterRefill ? (last.refillAt || last.end) : wasteCycleStart(meter.resetAt, curWindow),
+      end: meter.resetAt,
+    };
+  }, [meter, curWindow, account.disabled, windowCycles]);
   const shown = useMemo(() => [...windowCycles, ...(nowCycle ? [nowCycle] : [])], [windowCycles, nowCycle]);
-  // 只有可靠的完整自然周期计入统计；失真周期的浪费值只是上界，提前重置的周期不完整
-  const good = windowCycles.filter((cycle) => cycle.reliable && cycle.kind === 'natural');
+  // 只有可靠的完整自然周期计入统计；失真、提前重置刷新时间、中途回满及回满余段均不计入
+  const good = windowCycles.filter(isCountedCycle);
   const avg = good.length ? good.reduce((sum, cycle) => sum + cycle.remaining, 0) / good.length : null;
   const total = good.reduce((sum, cycle) => sum + cycle.remaining, 0) / 100;
   const empty = cycles !== null && windowCycles.length === 0;
+  const hasRefill = windowCycles.some((cycle) => cycle.kind === 'refill' || Boolean(cycle.refill));
+  const hasRefillTail = windowCycles.some((cycle) => cycle.kind === 'refill_tail') || Boolean(nowCycle?.afterRefill);
   // 周期过多出现横向滚动时，默认停在最右侧（最新周期）
   useEffect(() => { const el = scrollRef.current; if (el) el.scrollLeft = el.scrollWidth; }, [shown.length, curWindow]);
   // 周期展示起点：归档的 from 是首次观测时间，应用中途开始记录时会晚于真实起点；
-  // 自然到期的周期真实起点 = 结束时刻 − 周期长度，两者取较早者展示（提前重置的周期起点不可考，沿用观测值）
+  // 自然到期的周期真实起点 = 结束时刻 − 周期长度，两者取较早者展示（非完整段保留真实分段起点）
   const displayFrom = (cycle) => {
-    if (cycle.kind !== 'natural') return cycle.from;
+    if (cycle.now || cycle.kind !== 'natural') return cycle.from;
     const derived = wasteCycleStart(cycle.end, curWindow);
     return new Date(cycle.from).getTime() <= new Date(derived).getTime() ? cycle.from : derived;
   };
-  // 单行详情条内容：按周期形态（进行中 / 提前重置 / 失真 / 可靠）组织
-  const cycleKey = (cycle, index) => cycle.now ? 'now' : `${cycle.end}-${index}`;
+  const formatCycleRange = (cycle) => {
+    const fromIso = displayFrom(cycle);
+    const fromDay = formatWasteDay(fromIso);
+    const endDay = formatWasteDay(cycle.end);
+    return fromDay === endDay ? `${formatChartStamp(fromIso)} → ${formatChartStamp(cycle.end)}` : `${fromDay} → ${endDay}`;
+  };
+  // 单行详情条内容：按周期形态（进行中 / 提前重置时间 / 短周期 / 中途回满 / 回满余段 / 失真 / 可靠）组织
+  const cycleKey = (cycle, index) => cycle.now ? 'now' : `${cycle.kind}-${cycle.end}-${index}`;
   const selectedCycle = selectedKey == null ? null : shown.find((cycle, index) => cycleKey(cycle, index) === selectedKey) || null;
   const renderDetail = (cycle) => {
-    const range = `${formatWasteDay(displayFrom(cycle))} → ${formatWasteDay(cycle.end)}`;
+    const range = formatCycleRange(cycle);
     if (cycle.now) return <>
-      <span className="when">{range}（进行中）</span>
+      <span className="when">{range}（{cycle.afterRefill ? '回满余段 · 进行中' : '进行中'}）</span>
       <span>剩余 <b>{cycle.remaining}%</b> 未用</span>
+      {cycle.afterRefill && <span className="tail">未重置刷新时间，到期不计入</span>}
       <span><span title={formatResetAbsolute(cycle.end)}>{formatResetCompact(cycle.end)} 后重置</span> · 记录 {formatChartStamp(account.lastChecked)}</span>
     </>;
-    const observed = <span>{cycle.refill ? '回补前记录于' : '记录于'} <b>{formatChartStamp(cycle.observedAt)}</b></span>;
+    const observed = <span>记录于 <b>{formatChartStamp(cycle.observedAt)}</b></span>;
     const amount = hasRealQuotaNumbers(cycle.amount, cycle.limit) ? <span>剩 <b>{formatChartNumber(cycle.amount)} / {formatChartNumber(cycle.limit)}</b></span> : null;
-    // 周期中途被厂商提前回满（resetAt 不变）：浪费取回补那一刻的剩余，回补后的附赠额度只作附注
-    const refillNote = cycle.refill ? <span className="warn">⚡ {formatChartStamp(cycle.refill.at)} 提前回满{cycle.refill.count > 1 ? ` ${cycle.refill.count} 次` : ''} · 额外 {formatWasteGap(new Date(cycle.end).getTime() - new Date(cycle.refill.at).getTime())} · 到期剩 {Math.round(cycle.refill.remaining)}%（不计入）</span> : null;
-    if (cycle.kind === 'early') return <><span className="when">{range} 周期</span><span className="warn">⚡ 厂商提前重置：剩余 {Math.round(cycle.remaining)}% 被清零</span>{observed}</>;
-    if (!cycle.reliable) return <><span className="when">{range} 周期</span><span>浪费 <b>≤{Math.round(cycle.remaining)}%</b></span>{amount}{observed}<span className="warn">可能失真：距{cycle.refill ? '回补' : '重置'}约 {formatWasteGap(cycle.gapMs)}</span>{refillNote}</>;
-    return <><span className="when">{range} 周期</span><span>浪费 <b>{Math.round(cycle.remaining)}%</b></span>{amount}{observed}{refillNote}</>;
+    const span = formatCycleSpan(displayFrom(cycle), cycle.end);
+    if (cycle.kind === 'early') {
+      const drained = Number(cycle.remaining) <= 5;
+      return <><span className="when">{range} 周期{span ? `（约 ${span}）` : ''}</span><span className="warn">⚡ {drained ? `已用尽（剩 ${Math.round(cycle.remaining)}%）后提前重置刷新时间` : `提前重置刷新时间：当时剩 ${Math.round(cycle.remaining)}%`} · 未计入</span>{observed}</>;
+    }
+    if (cycle.kind === 'short') {
+      return <><span className="when">{range} 周期{span ? `（仅 ${span}）` : ''}</span><span className="warn">⚡ 改期后周期不足：到期剩 {Math.round(cycle.remaining)}% · 未计入</span>{observed}</>;
+    }
+    if (cycle.kind === 'refill') {
+      const partial = cycle.refillTo != null && Number(cycle.refillTo) < 99;
+      const action = partial ? `中途回补至 ${Math.round(cycle.refillTo)}%` : '中途提前回满';
+      return <><span className="when">{range} 周期{span ? `（约 ${span}）` : ''}</span><span className="warn">⚡ {action}（未重置刷新时间）：当时剩 {Math.round(cycle.remaining)}% · 未计入</span>{observed}</>;
+    }
+    if (cycle.kind === 'refill_tail') {
+      return <><span className="when">{range} 周期（回满余段{span ? `，约 ${span}` : ''}）</span><span className="tail">回满后剩余时段到期：剩 {Math.round(cycle.remaining)}% · 未计入</span>{observed}</>;
+    }
+    // 兼容历史已裁剪时遗留的旧版合并回补记录
+    if (cycle.refill) {
+      return <><span className="when">{range} 周期</span><span className="warn">⚡ {formatChartStamp(cycle.refill.at)} 曾中途提前回满（旧档）：回满前剩 {Math.round(cycle.remaining)}%，到期剩 {Math.round(cycle.refill.remaining)}% · 未计入</span>{observed}</>;
+    }
+    if (!cycle.reliable) return <><span className="when">{range} 周期</span><span>浪费 <b>≤{Math.round(cycle.remaining)}%</b></span>{amount}{observed}<span className="warn">可能失真：距重置约 {formatWasteGap(cycle.gapMs)}</span></>;
+    return <><span className="when">{range} 周期</span><span>浪费 <b>{Math.round(cycle.remaining)}%</b></span>{amount}{observed}</>;
   };
   // 周期过多柱宽触底时横向拖动平移；未移动就抬起视为点击（命中柱子选中/切换，点空白取消）
   const startDrag = (event) => {
@@ -1600,24 +1646,42 @@ function WasteView({ account, wasteWindows, onViewLocalUsage, onViewProviderUsag
         {empty && !nowCycle && <div className="waste-empty-hint"><span>还没有已完成的周期</span><span>第一个周期重置后自动生成统计</span></div>}
         {shown.map((cycle, index) => {
           const key = cycleKey(cycle, index);
-          const classes = ['waste-col', cycle.now ? 'now' : cycle.kind === 'early' ? 'early' : !cycle.reliable ? 'bad' : '', cycle.refill ? 'refill' : '', hover === cycle || selectedKey === key ? 'hot' : ''].filter(Boolean).join(' ');
-          const tip = `${formatWasteDay(displayFrom(cycle))} → ${formatWasteDay(cycle.end)}${cycle.now ? '（进行中）' : ` · 浪费 ${Math.round(cycle.remaining)}%${cycle.refill ? ' · 中途提前回满' : ''}`}`;
+          const barClass = cycle.now
+            ? (cycle.afterRefill ? 'now refill-tail' : 'now')
+            : cycle.kind === 'early' || cycle.kind === 'short' ? 'early'
+              : cycle.kind === 'refill' || cycle.refill ? 'refill'
+                : cycle.kind === 'refill_tail' ? 'refill-tail'
+                  : !cycle.reliable ? 'bad' : '';
+          const classes = ['waste-col', barClass, hover === cycle || selectedKey === key ? 'hot' : ''].filter(Boolean).join(' ');
+          const rangeText = formatCycleRange(cycle);
+          const tip = cycle.now
+            ? `${rangeText}（${cycle.afterRefill ? '回满余段 · 进行中，不计入' : '进行中'}）`
+            : cycle.kind === 'early' ? `${rangeText} · 提前重置刷新时间（当时剩 ${Math.round(cycle.remaining)}%，未计入）`
+              : cycle.kind === 'short' ? `${rangeText} · 改期后短周期（到期剩 ${Math.round(cycle.remaining)}%，未计入）`
+                : cycle.kind === 'refill' || cycle.refill ? `${rangeText} · 中途提前回满（当时剩 ${Math.round(cycle.remaining)}%，未计入）`
+                  : cycle.kind === 'refill_tail' ? `${rangeText} · 回满余段（到期剩 ${Math.round(cycle.remaining)}%，未计入）`
+                    : !cycle.reliable ? `${rangeText} · 可能失真，浪费 ≤${Math.round(cycle.remaining)}%`
+                      : `${rangeText} · 浪费 ${Math.round(cycle.remaining)}%`;
           return <div key={key} className={classes} data-key={key} title={tip} onMouseEnter={() => setHover(cycle)} onMouseLeave={() => setHover(null)} onContextMenu={(event) => openContextMenu(event, cycle)}>
             <div className="waste-bar" style={{ height: `${Math.max(2, Math.min(100, cycle.remaining))}%` }} />
           </div>;
         })}
       </div>
       <div className={`waste-x-labels ${curWindow === 'monthly' ? 'mo' : 'wk'}`}>
-        {shown.map((cycle, index) => <span key={cycle.now ? 'now' : `${cycle.end}-${index}`} className="waste-x-cell">{index % labelStep === 0 ? (compactLabels ? `${formatWasteDay(displayFrom(cycle))}→${formatWasteDay(cycle.end)}` : formatWasteDay(cycle.end)) : ''}</span>)}
+        {shown.map((cycle, index) => <span key={cycleKey(cycle, index)} className="waste-x-cell">{index % labelStep === 0 ? (compactLabels ? `${formatWasteDay(displayFrom(cycle))}→${formatWasteDay(cycle.end)}` : formatWasteDay(cycle.end)) : ''}</span>)}
       </div>
     </div>
     <div className="chart-legend waste-legend">{empty
-      ? <span><i className="swatch-now" />进行中</span>
+      ? <>
+        <span><i className="swatch-now" />进行中</span>
+        {nowCycle?.afterRefill && <span><i className="swatch-refill-tail" />回满余段</span>}
+      </>
       : <>
         <span><i style={{ background: keyColor(curWindow) }} />浪费率</span>
         <span><i style={{ background: `repeating-linear-gradient(-45deg, ${softColor} 0 3px, transparent 3px 6px)`, border: '1px solid var(--line-strong)' }} />可能失真</span>
-        <span><i className="swatch-early" />提前重置</span>
-        {windowCycles.some((cycle) => cycle.refill) && <span><i className="swatch-refill" style={{ background: keyColor(curWindow) }} />中途回满</span>}
+        <span><i className="swatch-early" />提前重置时间</span>
+        {hasRefill && <span><i className="swatch-refill" />中途回满</span>}
+        {hasRefillTail && <span><i className="swatch-refill-tail" />回满余段</span>}
         <span><i className="swatch-now" />进行中</span>
         <span className="legend-right">{windowCycles.length - good.length} 个周期不计入平均</span>
       </>}</div>

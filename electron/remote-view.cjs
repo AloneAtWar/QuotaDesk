@@ -2,7 +2,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { resolveWasteWindows } = require('./waste.cjs');
+const { resolveWasteWindows, CYCLE_KINDS } = require('./waste.cjs');
 const { CliUsageService } = require('./cli-usage/index.cjs');
 const { handleApiV1 } = require('./api-v1.cjs');
 
@@ -432,9 +432,12 @@ function createRemoteViewServer({ store, distDir, authorizeToken, pairDevice, pa
         const cycles = getCycles ? getCycles(accountId) : [];
         return json(response, 200, { accountId, cycles: (Array.isArray(cycles) ? cycles : []).map((cycle) => ({
           window: safeText(cycle?.window, 60), from: safeText(cycle?.from, 40), end: safeText(cycle?.end, 40),
-          kind: ['natural', 'early'].includes(cycle?.kind) ? cycle.kind : 'unknown', observedAt: safeText(cycle?.observedAt, 40),
+          kind: CYCLE_KINDS.includes(cycle?.kind) ? cycle.kind : 'unknown', observedAt: safeText(cycle?.observedAt, 40),
           remaining: safeNumber(cycle?.remaining), amount: safeNumber(cycle?.amount), limit: safeNumber(cycle?.limit),
           gapMs: safeNumber(cycle?.gapMs), reliable: Boolean(cycle?.reliable),
+          ...(cycle?.refillAt ? { refillAt: safeText(cycle.refillAt, 40) } : {}),
+          ...(cycle?.refillTo != null ? { refillTo: safeNumber(cycle.refillTo) } : {}),
+          ...(cycle?.resetAt ? { resetAt: safeText(cycle.resetAt, 40) } : {}),
           refill: cycle?.refill ? {
             at: safeText(cycle.refill.at, 40), count: safeNumber(cycle.refill.count),
             remaining: safeNumber(cycle.refill.remaining), observedAt: safeText(cycle.refill.observedAt, 40),

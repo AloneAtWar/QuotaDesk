@@ -275,6 +275,9 @@ async function bootServer() {
   deskStore.saveCycles({ a1: [
     { window: 'weekly', kind: 'natural', end: new Date(now - DAY).toISOString(), from: new Date(now - 8 * DAY).toISOString(), observedAt: new Date(now - DAY - 1000).toISOString(), remaining: 40, reliable: true },
     { window: 'weekly', kind: 'early', end: new Date(now - 2 * DAY).toISOString(), from: new Date(now - 9 * DAY).toISOString(), observedAt: new Date(now - 2 * DAY - 1000).toISOString(), remaining: 90, reliable: true },
+    { window: 'weekly', kind: 'refill', end: new Date(now - 10 * DAY).toISOString(), from: new Date(now - 14 * DAY).toISOString(), observedAt: new Date(now - 10 * DAY).toISOString(), remaining: 49, reliable: false, refillAt: new Date(now - 10 * DAY + 60_000).toISOString(), refillTo: 100, resetAt: new Date(now - 7 * DAY).toISOString() },
+    { window: 'weekly', kind: 'refill_tail', end: new Date(now - 7 * DAY).toISOString(), from: new Date(now - 10 * DAY + 60_000).toISOString(), observedAt: new Date(now - 7 * DAY - 1000).toISOString(), remaining: 4, reliable: false },
+    { window: 'weekly', kind: 'short', end: new Date(now - 15 * DAY).toISOString(), from: new Date(now - 18 * DAY).toISOString(), observedAt: new Date(now - 15 * DAY - 1000).toISOString(), remaining: 20, reliable: false },
     { window: 'weekly', kind: 'natural', end: new Date(now - 40 * DAY).toISOString(), from: new Date(now - 47 * DAY).toISOString(), observedAt: new Date(now - 40 * DAY - 1000).toISOString(), remaining: 60, reliable: true },
   ], a3: [
     { window: 'agy_gemini_7d', kind: 'natural', end: new Date(now - DAY).toISOString(), from: new Date(now - 8 * DAY).toISOString(), observedAt: new Date(now - DAY - 1000).toISOString(), remaining: 70, reliable: true },
@@ -473,8 +476,8 @@ test('服务级:waste 口径——reliable+natural 计入平均,份额=remaining
     // 池窗口各成一档：weekly（zai）+ Antigravity 的 Gemini 池与 Argon 特例池
     assert.deepEqual(waste.body.windows.map((row) => row.window).sort(), ['agy_gemini_7d', 'agy_pool_gemini-4-argon_7d', 'weekly']);
     const weekly = waste.body.windows.find((row) => row.window === 'weekly');
-    assert.equal(weekly.cycles, 2); // 31 天默认区间:40 天前那条被排除
-    assert.equal(weekly.countedCycles, 1); // early 结束的不计入
+    assert.equal(weekly.cycles, 5); // 31 天默认区间:40 天前那条被排除
+    assert.equal(weekly.countedCycles, 1); // early / refill / refill_tail / short 均不计入
     assert.equal(weekly.averageRemaining, 40);
     assert.equal(weekly.totalWasteShares, 0.4);
     assert.equal(weekly.accounts[0].accountId, 'a1');
@@ -483,9 +486,16 @@ test('服务级:waste 口径——reliable+natural 计入平均,份额=remaining
 
     const detail = await session.call('/api/v1/waste?account=a1&window=weekly&tz=UTC&last=45d', { token });
     const detailWeekly = detail.body.windows[0];
-    assert.equal(detailWeekly.cycles, 3);
+    assert.equal(detailWeekly.cycles, 6);
     assert.equal(detailWeekly.accounts[0].cycles.length, 2); // counted 的两条带明细
     assert.equal(detailWeekly.accounts[0].cycles.every((cycle) => cycle.counted), true);
+    // 远程 /api/cycles 保留所有新增分段 kind 与 refill 元数据
+    const remoteCycles = await session.call('/api/cycles?accountId=a1', { token });
+    assert.equal(remoteCycles.status, 200);
+    assert.deepEqual(remoteCycles.body.cycles.map((item) => item.kind), ['natural', 'short', 'refill', 'refill_tail', 'early', 'natural']);
+    const refillItem = remoteCycles.body.cycles.find((item) => item.kind === 'refill');
+    assert.equal(refillItem.refillTo, 100);
+    assert.ok(refillItem.refillAt && refillItem.resetAt);
     const badWindow = await session.call('/api/v1/waste?window=daily&tz=UTC', { token });
     assert.equal(badWindow.status, 400);
   } finally {

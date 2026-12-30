@@ -7,7 +7,7 @@ const {
   zoneOffsetMs, zonedDayStartUtcMs, shiftDateString,
 } = require('./cli-usage/normalize.cjs');
 const { AGENT_IDS } = require('./cli-usage/index.cjs');
-const { isCycleWindowKey, matchesWasteWindowKey, resolveWasteWindows } = require('./waste.cjs');
+const { isCycleWindowKey, isCountedCycle, matchesWasteWindowKey, resolveWasteWindows } = require('./waste.cjs');
 
 const MAX_RANGE_DAYS = 400;
 const HOUR_MAX_SPAN_MS = 7 * 86_400_000;
@@ -678,7 +678,10 @@ const detailCycles = (records) => records.map((record) => ({
   gapMs: numOrNull(record.cycle.gapMs),
   reliable: record.cycle.reliable === true,
   counted: record.counted,
-  // 周期中途被厂商提前回满（resetAt 不变）：remaining 是回补那一刻的剩余，附赠额度到期剩余只作附注
+  ...(record.cycle.refillAt ? { refillAt: record.cycle.refillAt } : {}),
+  ...(record.cycle.refillTo != null ? { refillTo: numOrNull(record.cycle.refillTo) } : {}),
+  ...(record.cycle.resetAt ? { resetAt: record.cycle.resetAt } : {}),
+  // 兼容历史遗留的旧版合并回补附注
   refill: record.cycle.refill ? {
     at: record.cycle.refill.at || null,
     count: numOrNull(record.cycle.refill.count),
@@ -718,7 +721,7 @@ async function wasteHandler({ deps, url, time }) {
       seen.add(identity);
       const percentage = Number(cycle.remaining);
       const remaining = Number.isFinite(percentage) && percentage >= 0 && percentage <= 100 ? percentage : null;
-      const counted = cycle.reliable === true && cycle.kind === 'natural' && remaining !== null;
+      const counted = isCountedCycle(cycle) && remaining !== null;
       if (!windows.has(cycle.window)) windows.set(cycle.window, []);
       windows.get(cycle.window).push({
         cycle, accountId: account.id, accountName: account.name || account.id, endMs, remaining, counted,

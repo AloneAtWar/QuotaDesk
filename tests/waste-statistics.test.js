@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { accountWasteWindows, buildWasteReport, createWasteRange, loadWasteArchives, wasteWindowLabel } from '../src/waste-statistics.js';
+import { accountWasteWindows, buildWasteReport, createWasteRange, formatWasteAccountLabel, loadWasteArchives, wasteWindowLabel } from '../src/waste-statistics.js';
 
 const now = new Date(2026, 9, 8, 12, 40);
 const range = createWasteRange(1, now);
@@ -62,12 +62,32 @@ test('different account cycles are grouped by actual end date; boundary records 
 });
 
 test('only reliable natural cycles count, including valid zero-waste cycles in the average', () => {
-  const report = reportFor({ main: [cycle(10, 80), cycle(12, 0), cycle(15, 90, { reliable: false }), cycle(20, 50, { kind: 'early' }), cycle(22, null), cycle(23, 'bad')] });
+  const report = reportFor({
+    main: [
+      cycle(10, 80),
+      cycle(12, 0),
+      cycle(15, 90, { reliable: false }),
+      cycle(20, 50, { kind: 'early' }),
+      cycle(21, 49, { kind: 'refill', reliable: false }),
+      cycle(21, 4, { kind: 'refill_tail', reliable: false }),
+      cycle(21, 30, { kind: 'short', reliable: false }),
+      cycle(24, 70, { refill: { at: '2026-09-20T00:00:00Z', count: 1, remaining: 10 } }),
+      cycle(22, null),
+      cycle(23, 'bad'),
+    ],
+  });
   assert.equal(report.total, .8);
   assert.equal(report.average, 40);
   assert.equal(report.count, 2);
-  assert.equal(report.excluded.length, 4);
-  assert.equal(report.accounts[0].cycles.length, 6);
+  assert.equal(report.excluded.length, 8);
+  assert.equal(report.accounts[0].cycles.length, 10);
+});
+
+test('formatWasteAccountLabel appends identity when distinct from account name', () => {
+  assert.equal(formatWasteAccountLabel({ name: 'Antigravity', identity: 'starkimi0925@gmail.com' }, 'id'), 'Antigravity · starkimi0925@gmail.com');
+  assert.equal(formatWasteAccountLabel({ name: 'Antigravity · starkimi0925@gmail.com', identity: 'starkimi0925@gmail.com' }, 'id'), 'Antigravity · starkimi0925@gmail.com');
+  assert.equal(formatWasteAccountLabel({ name: 'Z.ai' }, 'id'), 'Z.ai');
+  assert.equal(formatWasteAccountLabel(null, 'fallback'), 'fallback');
 });
 
 test('no reliable records is unknown, while a confirmed zero cycle is zero', () => {

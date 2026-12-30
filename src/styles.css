@@ -899,6 +899,7 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
 .waste-detail b { color: var(--ink); font-weight: 700; }
 .waste-detail .when { color: var(--ink); font-weight: 600; }
 .waste-detail .warn { color: var(--amber); }
+.waste-detail .tail { color: var(--green); }
 .waste-scroll { flex: 1 1 auto; min-height: 0; margin: 0 6px; display: flex; flex-direction: column; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; cursor: grab; border: 1px solid var(--line-inner); border-radius: 8px; background: var(--surface-2); user-select: none; outline: none; }
 .waste-scroll::-webkit-scrollbar { display: none; }
 .waste-scroll.dragging { cursor: grabbing; }
@@ -915,12 +916,16 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
 /* 失真（最后观测距重置过远）：斜纹柱，浪费值只是上界 */
 .waste-plot.wk .waste-col.bad .waste-bar { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--violet) 30%, transparent) 0 3px, transparent 3px 6px); border: 1px solid color-mix(in srgb, var(--violet) 55%, transparent); border-bottom: 0; }
 .waste-plot.mo .waste-col.bad .waste-bar { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--coral) 30%, transparent) 0 3px, transparent 3px 6px); border: 1px solid color-mix(in srgb, var(--coral) 55%, transparent); border-bottom: 0; }
-/* 厂商提前重置：琥珀色点线框，周期不完整不计入统计 */
+/* 厂商提前重置刷新时间 / 改期短周期：琥珀色点线框，周期不完整不计入统计 */
 .waste-col.early .waste-bar { background: color-mix(in srgb, var(--amber) 16%, transparent); border: 1px dotted var(--amber); border-bottom: 0; }
+/* 周期中途提前回满（未重置刷新时间）：琥珀斜纹 + 点线侧边 + 实线顶帽，不计入统计 */
+.waste-col.refill .waste-bar { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--amber) 22%, transparent) 0 3px, color-mix(in srgb, var(--amber) 6%, transparent) 3px 6px); border: 1px dotted var(--amber); border-top: 2px solid var(--amber); border-bottom: 0; }
+/* 中途回满后的剩余时段（未重置刷新时间，跑到原定到期）：薄荷绿轻斜纹 + 虚线框，不计入统计 */
+.waste-col.refill-tail .waste-bar { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--green) 20%, transparent) 0 3px, color-mix(in srgb, var(--green) 6%, transparent) 3px 6px); border: 1px dashed color-mix(in srgb, var(--green) 78%, transparent); border-bottom: 0; }
 /* 进行中的当前周期：青色虚线框 */
 .waste-col.now .waste-bar { background: color-mix(in srgb, var(--cyan) 15%, transparent); border: 1px dashed var(--cyan); border-bottom: 0; }
-/* 周期中途被厂商提前回满：柱顶琥珀色描边，浪费按回补那一刻的剩余计 */
-.waste-col.refill .waste-bar { box-shadow: inset 0 2px 0 var(--amber); }
+/* 进行中的回满余段：青色虚线框 + 绿色顶帽，提示到期不计入统计 */
+.waste-col.now.refill-tail .waste-bar { background: color-mix(in srgb, var(--cyan) 15%, transparent); border: 1px dashed var(--cyan); border-top: 2px solid var(--green); border-bottom: 0; }
 .waste-col.hot .waste-bar { filter: brightness(1.35); }
 .waste-avg { position: absolute; left: 10px; right: 10px; height: 0; border-top: 1px dashed var(--amber); pointer-events: none; }
 .waste-avg em { position: absolute; left: 0; top: -9px; padding: 0 4px; color: var(--amber); background: var(--surface-2); font-size: 9px; font-style: normal; }
@@ -931,8 +936,9 @@ html:has(.widget-window-shell), body:has(.widget-window-shell), body:has(.widget
 .waste-x-labels.mo .waste-x-cell { flex-basis: 26px; min-width: 26px; }
 .waste-legend i { width: 11px; height: 8px; border-radius: 4px; }
 .waste-legend i.swatch-early { background: color-mix(in srgb, var(--amber) 16%, transparent); border: 1px dotted var(--amber); }
+.waste-legend i.swatch-refill { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--amber) 24%, transparent) 0 3px, color-mix(in srgb, var(--amber) 6%, transparent) 3px 6px); border: 1px dotted var(--amber); border-top: 2px solid var(--amber); }
+.waste-legend i.swatch-refill-tail { background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--green) 22%, transparent) 0 3px, color-mix(in srgb, var(--green) 6%, transparent) 3px 6px); border: 1px dashed color-mix(in srgb, var(--green) 78%, transparent); }
 .waste-legend i.swatch-now { background: color-mix(in srgb, var(--cyan) 15%, transparent); border: 1px dashed var(--cyan); }
-.waste-legend i.swatch-refill { box-shadow: inset 0 2px 0 var(--amber); }
 .chart-legend .legend-right { margin-left: auto; color: var(--faint); }
 
 /* ── 账号停用 ── */
