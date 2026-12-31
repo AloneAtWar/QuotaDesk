@@ -84,6 +84,8 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
   })), [sources, queryModelRules, scopeMeta.recordsByAgent]);
   const selectedSource = sources.find((source) => source.agent === selectedAgent) || null;
   const enteredRef = useRef(false);
+  // 静默刷新(筛选未变)时置位:下一次 summary 到达后保留用户选中的日期
+  const keepSelectionRef = useRef(false);
   const scopeKeyRef = useRef(`${sourceId}|${period?.fromMs}|${period?.toMs}`);
   const rulesKey = useMemo(() => JSON.stringify(queryModelRules || null), [queryModelRules]);
   const rulesKeyRef = useRef(rulesKey);
@@ -120,24 +122,24 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
 
   // ---- 数据加载 -----------------------------------------------------------
 
-  const loadSummary = useCallback((agent, excluded = queryExcludedModels) => {
+  const loadSummary = useCallback((agent, excluded = queryExcludedModels, options = {}) => {
     refreshSummary({
       agent, timezone, sourceId, ...(periodQuery || {}),
       ...(queryModelRules ? { modelRules: queryModelRules } : {}),
       ...(excluded?.length ? { excludedModels: excluded } : {}),
-    });
+    }, options);
   }, [refreshSummary, timezone, queryModelRules, queryExcludedModels, sourceId, periodQuery]);
 
-  const loadDayModels = useCallback((agent, date, merge, excluded = queryExcludedModels) => {
+  const loadDayModels = useCallback((agent, date, merge, excluded = queryExcludedModels, options = {}) => {
     if (!date) return;
     refreshDayModels({
       agent, mergeSameModels: merge && agent === 'all', scope: { kind: 'day', date }, timezone, sourceId,
       ...(queryModelRules ? { modelRules: queryModelRules } : {}),
       ...(excluded?.length ? { excludedModels: excluded } : {}),
-    });
+    }, options);
   }, [refreshDayModels, timezone, queryModelRules, queryExcludedModels, sourceId]);
 
-  const loadRangeModels = useCallback((agent, value, merge, excluded = queryExcludedModels) => {
+  const loadRangeModels = useCallback((agent, value, merge, excluded = queryExcludedModels, options = {}) => {
     // 期间模式下模型拆分固定为该期间(界面不再提供周期选择),含头不含尾
     const scope = periodQuery
       ? { kind: 'between', fromMs: periodQuery.fromMs, toMs: periodQuery.toMs }
@@ -146,8 +148,18 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
       agent, mergeSameModels: merge && agent === 'all', scope, timezone, sourceId,
       ...(queryModelRules ? { modelRules: queryModelRules } : {}),
       ...(excluded?.length ? { excludedModels: excluded } : {}),
-    });
+    }, options);
   }, [refreshRangeModels, timezone, queryModelRules, queryExcludedModels, sourceId, periodQuery]);
+
+  // 按当前筛选重查全部数据(渠道、选中日期、周期与合并开关取最新值)
+  const reloadCurrent = useCallback(({ silent = false } = {}) => {
+    keepSelectionRef.current = silent;
+    const options = { silent };
+    refreshSources({ sourceId }, options);
+    loadSummary(selectedAgent, undefined, options);
+    if (activeView === 'models') loadRangeModels(selectedAgent, modelRange, mergeSameModels, undefined, options);
+    else loadDayModels(selectedAgent, selectedDate, mergeSameModels, undefined, options);
+  }, [refreshSources, loadSummary, loadRangeModels, loadDayModels, sourceId, activeView, selectedAgent, selectedDate, modelRange, mergeSameModels]);
 
   // 进入页面:并行读 sources 与缓存 summary;已启用时后台轻量增量,完成后刷新
   useEffect(() => {
@@ -161,6 +173,21 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
     }
     return () => { enteredRef.current = false; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 停留页面期间自动更新:后台增量扫描完成(主进程推送)或窗口从隐藏恢复可见时静默重查。
+  // 只重查不扫描,后台 5 分钟的扫描节奏与开销不变;窗口不可见时跳过,恢复可见时补查一次
+  useEffect(() => {
+    const silentReload = () => {
+      if (!enteredRef.current || document.visibilityState !== 'visible') return;
+      reloadCurrent({ silent: true });
+    };
+    const off = bridge?.onCliUsageScanned?.(silentReload);
+    document.addEventListener('visibilitychange', silentReload);
+    return () => {
+      off?.();
+      document.removeEventListener('visibilitychange', silentReload);
+    };
+  }, [bridge, reloadCurrent]);
 
   // 档案 / 周期过滤变化:所有查询换到新的统计口径重读
   useEffect(() => {
@@ -224,10 +251,15 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
     if (channelOptions.find((option) => option.id === selectedAgent)?.disabled) setSelectedAgent('all');
   }, [channelOptions, selectedAgent]);
 
-  // summary 到达后初始化/校对选中日期:默认最近一个有数据的日期
+  // summary 到达后初始化/校对选中日期:默认最近一个有数据的日期。
+  // 静默刷新时筛选没变,保留用户选中的日期(包括没有用量的日子),不跳回最新一天
   useEffect(() => {
     const days = summaryBlock.data?.days || [];
     if (!days.length) return;
+    if (keepSelectionRef.current) {
+      keepSelectionRef.current = false;
+      if (days.some((day) => day.date === selectedDate)) return;
+    }
     const valid = days.some((day) => day.date === selectedDate && day.totalTokens > 0);
     if (valid) return;
     const latest = [...days].reverse().find((day) => day.totalTokens > 0);
@@ -254,11 +286,8 @@ export default function LocalCliUsageView({ settings, setSettings, onApi, onMeta
   // 标题栏刷新按钮与"最后扫描"时间
   const refreshAll = useCallback(async () => {
     if (enabled && !sourceId) await scan();
-    refreshSources({ sourceId });
-    loadSummary(selectedAgent);
-    if (activeView === 'models') loadRangeModels(selectedAgent, modelRange, mergeSameModels);
-    else loadDayModels(selectedAgent, selectedDate, mergeSameModels);
-  }, [enabled, sourceId, scan, refreshSources, loadSummary, loadRangeModels, loadDayModels, activeView, selectedAgent, selectedDate, modelRange, mergeSameModels]);
+    reloadCurrent();
+  }, [enabled, sourceId, scan, reloadCurrent]);
 
   useEffect(() => { onApi?.({ refresh: refreshAll }); }, [onApi, refreshAll]);
   useEffect(() => bridge?.onUsageArchivesChanged?.(() => {

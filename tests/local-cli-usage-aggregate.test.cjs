@@ -311,6 +311,49 @@ test('facade 参数校验:非法 agent/timezone/scope/days 直接拒绝', () => 
   assert.throws(() => CliUsageService.normalizeModelsQuery({ agent: 'all', timezone: 'UTC', scope: { kind: 'range', days: 30 }, excludedModels: 'bad' }));
 });
 
+test('facade 后台增量:开启后每次扫描完成通知 onBackgroundScan,关闭后停止', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const notified = [];
+  const service = new CliUsageService({ dbPath: 'unused', onBackgroundScan: (result) => notified.push(result) });
+  let scans = 0;
+  let fail = false;
+  service.scan = async () => {
+    scans += 1;
+    if (fail) throw new Error('worker boom');
+    return { ok: true, upserted: 0, scannedAt: `scan-${scans}` };
+  };
+  try {
+    // 开启:启动后 20 秒做首次增量,之后每 5 分钟一次;每次完成都通知(页面据此重查)
+    service.applySettings({ localCliUsage: { enabled: true } });
+    t.mock.timers.tick(20_000);
+    await settle();
+    assert.deepEqual(notified, [{ ok: true, upserted: 0, scannedAt: 'scan-1' }]);
+    // 5 分钟间隔从开启时刻起算:差 1 毫秒不到点不扫,到点才扫
+    t.mock.timers.tick(280_000 - 1);
+    await settle();
+    assert.equal(scans, 1);
+    t.mock.timers.tick(1);
+    await settle();
+    assert.equal(notified.length, 2);
+
+    // 扫描失败:不通知,也不抛出未处理的异常
+    fail = true;
+    t.mock.timers.tick(5 * 60_000);
+    await settle();
+    assert.equal(scans, 3);
+    assert.equal(notified.length, 2);
+
+    // 关闭:定时器停止,不再扫描
+    service.applySettings({ localCliUsage: { enabled: false } });
+    t.mock.timers.tick(5 * 60_000);
+    await settle();
+    assert.equal(scans, 3);
+  } finally {
+    service.dispose();
+  }
+});
+
 test('excludedModels 仅在本次查询生效:不删数据,保留 availableModels 供恢复', () => {
   const { store } = createStore();
   seedBase(store);

@@ -195,6 +195,7 @@ export function createDemoBridge(snapshot, { now = Date.now(), theme = 'dark' } 
     getHistory: async (id) => clone(data.history[id] || []), getCycles: async (id) => clone(data.cycles[id] || []),
     getLocalCliUsageSources: async (query = {}) => sourceScopedSources(query), scanLocalCliUsage: async () => clone(data.localUsage.sources),
     getLocalCliUsageSummary: async (query) => summary(query), getLocalCliUsageModels: async (query) => models(query),
+    onCliUsageScanned: () => () => {},
     getModelPricingCatalog: async () => ({ source: 'builtin', fetchedAt: null, modelCount: 0, models: {}, refreshing: false, error: '' }),
     refreshModelPricingCatalog: async () => ({ source: 'models.dev', fetchedAt: new Date().toISOString(), modelCount: 0, models: {}, refreshing: false, error: '' }),
     onModelPricingCatalogChanged: () => () => {},

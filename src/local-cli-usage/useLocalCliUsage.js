@@ -14,36 +14,40 @@ export default function useLocalCliUsage() {
   const [scanning, setScanning] = useState(false);
   const sequences = useRef({ sources: 0, summary: 0, dayModels: 0, rangeModels: 0 });
 
-  const run = useCallback((key, fetcher, apply) => {
+  // silent:静默刷新,供后台扫描完成后的自动重查使用。已有数据时不清空、不进 loading,
+  // 新结果到达后原地替换;失败也保留旧数据(后台刷新失败不该把正常页面换成错误卡)。
+  // 尚无数据时与普通请求一致
+  const run = useCallback((key, fetcher, apply, { silent = false } = {}) => {
     const token = sequences.current[key] += 1;
-    apply({ data: null, loading: true, error: '' });
+    if (silent) apply((old) => (old.data ? old : { data: null, loading: true, error: '' }));
+    else apply({ data: null, loading: true, error: '' });
     fetcher().then((result) => {
       if (sequences.current[key] !== token) return;
       apply({ data: result, loading: false, error: '' });
     }).catch((error) => {
-      if (sequences.current[key] !== token) return;
+      if (sequences.current[key] !== token || silent) return;
       apply({ data: null, loading: false, error: error?.message || '读取失败' });
     });
   }, []);
 
-  const refreshSources = useCallback((query = {}) => {
+  const refreshSources = useCallback((query = {}, options) => {
     if (!bridge?.getLocalCliUsageSources) return;
-    run('sources', () => bridge.getLocalCliUsageSources(query), setSources);
+    run('sources', () => bridge.getLocalCliUsageSources(query), setSources, options);
   }, [bridge, run]);
 
-  const refreshSummary = useCallback((query) => {
+  const refreshSummary = useCallback((query, options) => {
     if (!bridge?.getLocalCliUsageSummary) return;
-    run('summary', () => bridge.getLocalCliUsageSummary(query), setSummary);
+    run('summary', () => bridge.getLocalCliUsageSummary(query), setSummary, options);
   }, [bridge, run]);
 
-  const refreshDayModels = useCallback((query) => {
+  const refreshDayModels = useCallback((query, options) => {
     if (!bridge?.getLocalCliUsageModels) return;
-    run('dayModels', () => bridge.getLocalCliUsageModels(query), setDayModels);
+    run('dayModels', () => bridge.getLocalCliUsageModels(query), setDayModels, options);
   }, [bridge, run]);
 
-  const refreshRangeModels = useCallback((query) => {
+  const refreshRangeModels = useCallback((query, options) => {
     if (!bridge?.getLocalCliUsageModels) return;
-    run('rangeModels', () => bridge.getLocalCliUsageModels(query), setRangeModels);
+    run('rangeModels', () => bridge.getLocalCliUsageModels(query), setRangeModels, options);
   }, [bridge, run]);
 
   const scan = useCallback(async () => {

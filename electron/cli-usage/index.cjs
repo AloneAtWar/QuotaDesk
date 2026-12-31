@@ -18,8 +18,9 @@ class CliUsageError extends Error {
 }
 
 class CliUsageService {
-  constructor({ dbPath }) {
+  constructor({ dbPath, onBackgroundScan = null }) {
     this.dbPath = dbPath;
+    this.onBackgroundScan = onBackgroundScan;
     this.worker = null;
     this.workerReady = null;
     this.pending = new Map();
@@ -212,12 +213,20 @@ class CliUsageService {
     if (this.backgroundTimer) { clearInterval(this.backgroundTimer); this.backgroundTimer = null; }
     if (!enabled) return;
     // 启动后延迟 20 秒做首次增量,之后每 5 分钟轻量增量
-    setTimeout(() => { if (this.enabled) this.scan().catch(() => {}); }, 20_000).unref?.();
+    setTimeout(() => { if (this.enabled) this.backgroundScan(); }, 20_000).unref?.();
     this.backgroundTimer = setInterval(() => {
       if (!this.enabled) return;
-      this.scan().catch(() => {});
+      this.backgroundScan();
     }, BACKGROUND_SCAN_MINUTES * 60_000);
     if (this.backgroundTimer.unref) this.backgroundTimer.unref();
+  }
+
+  // 后台增量:完成后通知主进程一次(失败也算完成),停留中的本机用量页据此重查。
+  // 页面不监听的话只会显示进入那一刻的数据,后台扫描结果看不到
+  backgroundScan() {
+    return this.scan()
+      .then((result) => { this.onBackgroundScan?.(result); })
+      .catch(() => {});
   }
 
   registerIpc(ipcMain) {

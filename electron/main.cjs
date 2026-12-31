@@ -3827,7 +3827,11 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     startupLog('ready: 初始化开始');
     store = new DesktopStore();
-    cliUsage = createCliUsageService({ dbPath: path.join(app.getPath('userData'), 'cli-usage.sqlite') });
+    cliUsage = createCliUsageService({
+      dbPath: path.join(app.getPath('userData'), 'cli-usage.sqlite'),
+      // 后台增量扫描完成 → 停留中的本机用量页静默重查(不带数据,页面按当前筛选重新请求)
+      onBackgroundScan: () => mainWindow?.webContents.send('cliUsage:scanned'),
+    });
     usageSync = new UsageSyncService({
       storage: store, archives: cliUsage, fetcher: (...args) => net.fetch(...args),
       onStatus: (status) => mainWindow?.webContents.send('usage-sync:changed', status),

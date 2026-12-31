@@ -28,6 +28,12 @@ contextBridge.exposeInMainWorld('quotaDesk', {
   getLocalCliUsageModels: (options) => ipcRenderer.invoke('cliUsage:get-models', options),
   getLocalCliUsageSources: (options) => ipcRenderer.invoke('cliUsage:get-sources', options),
   scanLocalCliUsage: () => ipcRenderer.invoke('cliUsage:scan'),
+  // 后台增量扫描完成的通知:不带数据,页面按当前筛选重查
+  onCliUsageScanned: (callback) => {
+    const listener = () => callback();
+    ipcRenderer.on('cliUsage:scanned', listener);
+    return () => ipcRenderer.removeListener('cliUsage:scanned', listener);
+  },
   getModelPricingCatalog: () => ipcRenderer.invoke('model-pricing:get'),
   refreshModelPricingCatalog: () => ipcRenderer.invoke('model-pricing:refresh'),
   onModelPricingCatalogChanged: (callback) => {
